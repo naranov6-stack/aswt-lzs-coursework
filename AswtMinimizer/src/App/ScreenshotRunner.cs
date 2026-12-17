@@ -263,6 +263,54 @@ internal static class ScreenshotRunner
         form.Close();
     }
 
+    public static void RunExactView(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        var form = new MainForm
+        {
+            StartPosition = FormStartPosition.Manual,
+            Location = new Point(-6000, 100),
+            Size = new Size(1600, 1000),
+            FormBorderStyle = FormBorderStyle.None
+        };
+        form.Show();
+        form.ApplyDemoFunction(4, new[] { 1, 2, 3, 9, 10, 12, 13, 14 });
+        Application.DoEvents();
+        var result = Minimizer.Run(4, new[] { 1, 2, 3, 9, 10, 12, 13, 14 }, CoverMode.TermsFirst);
+        form.BindDemo(result);
+        form.Navigate(1);
+        Application.DoEvents();
+        Thread.Sleep(400);
+        Save(form, Path.Combine(directory, "exact_view.png"));
+        form.ShowExactFinal();
+        Application.DoEvents();
+        Thread.Sleep(250);
+        Save(form, Path.Combine(directory, "exact_final.png"));
+        form.Close();
+    }
+
+    public static void RunLzsManual(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        var form = new MainForm
+        {
+            StartPosition = FormStartPosition.Manual,
+            Location = new Point(-6000, 100),
+            Size = new Size(1600, 1000),
+            FormBorderStyle = FormBorderStyle.None
+        };
+        form.Show();
+        form.ApplyDemoFunction(4, new[] { 1, 2, 3, 9, 10, 12, 13, 14 });
+        Application.DoEvents();
+        form.Navigate(1);
+        Application.DoEvents();
+        form.ShowLzsManual();
+        Application.DoEvents();
+        Thread.Sleep(400);
+        Save(form, Path.Combine(directory, "10_lzs_manual.png"));
+        form.Close();
+    }
+
     public static void RunLzsTip(string directory)
     {
         Directory.CreateDirectory(directory);

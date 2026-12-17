@@ -191,11 +191,25 @@ public class TruthTableCanvas : Control
         var (cw, ch) = CellSize();
         float gx = GridLeft(cw);
         var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        using var dimBrush = new SolidBrush(Theme.Dim);
+        int colBits = ColCount > 1 ? (int)Math.Log2(ColCount) : 0;
+
+        // где какие переменные: X1 — младший разряд
+        if (ColCount > 1)
+        {
+            string top = colBits <= 1 ? "X1" : $"X1…X{colBits}";
+            g.DrawString(top, Theme.Mono(7f), dimBrush, new RectangleF(gx + LeftGutter, 0, cw * ColCount, 14), sf);
+        }
+        if (RowCount > 1)
+        {
+            int rowBits = _n - colBits;
+            string left = rowBits <= 1 ? $"X{colBits + 1}" : $"X{colBits + 1}…X{_n}";
+            g.DrawString(left, Theme.Mono(7f), dimBrush, new RectangleF(2, 0, Math.Max(24, LeftGutter - 4), 14), sf);
+        }
 
         // подписи строк — старшие разряды наборов
         if (RowCount > 1)
         {
-            int colBits = (int)Math.Log2(ColCount);
             for (int r = 0; r < RowCount; r++)
             {
                 string prefix = Convert.ToString(r, 2).PadLeft(_n - colBits, '0');
@@ -208,7 +222,6 @@ public class TruthTableCanvas : Control
         // подписи столбцов — младшие разряды
         if (ColCount > 1 && cw >= 40)
         {
-            int colBits = (int)Math.Log2(ColCount);
             for (int c = 0; c < ColCount; c++)
             {
                 string label = Convert.ToString(c, 2).PadLeft(colBits, '0');

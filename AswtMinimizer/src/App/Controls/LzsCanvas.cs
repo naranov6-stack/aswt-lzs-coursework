@@ -35,6 +35,7 @@ public class LzsCanvas : Control
         };
     }
 
+    public bool TwoLayer { get; set; }
     public string Placeholder { get; set; } = "";
     public (int Row, int Col)? HighlightElement { get; set; }
 
@@ -97,7 +98,7 @@ public class LzsCanvas : Control
 
     private Layout BuildLayout()
     {
-        float left = 185, top = 155, right = 150, bottom = 150;
+        float left = 250, top = 155, right = 150, bottom = 150;
         float w = Math.Max(120, Width - left - right);
         float h = Math.Max(80, Height - top - bottom);
         int cols = _env?.Columns ?? 8;
@@ -139,8 +140,9 @@ public class LzsCanvas : Control
         if (col >= 0 && col < env.Columns &&
             new RectangleF(x - 14, L.Y0 + h + 26, 28, 28).Contains(pt))
         {
-            return $"Дополнительный элемент столбца C{col + 1} (нижнее обрамление). " +
-                   $"{(env.ColumnMask[col] ? "Столбец открыт" : "Столбец покрыт")}; в расчёте не участвует";
+            return $"Дополнительный элемент столбца C{col + 1} (обрамление снизу). " +
+                   $"{(env.ColumnMask[col] ? "Серый — столбец открыт" : "Зелёный — столбец покрыт")}. " +
+                   "В упрощённой модели служит индикатором, а не пересчитывает приоритет";
         }
 
         // выход R: квадрат и подпись R_i
@@ -180,6 +182,14 @@ public class LzsCanvas : Control
             if (hit.Contains(pt))
             {
                 var el = env.Elements[row, col];
+                if (TwoLayer)
+                {
+                    string up = el.UpperTrigger == 1 ? "B" : "A";
+                    string low = el.LowerTrigger == 1 ? "B" : "A";
+                    return $"T{row + 1}, C{col + 1}: a = {(el.Bit ? 1 : 0)}; верхний слой Cв — {up}, нижний слой Cн — {low}" +
+                           (el.Struck ? "; единица вычеркнута" : "") +
+                           $"; столбец {(env.ColumnMask[col] ? "открыт" : "закрыт")}, строка {(env.RowMask[row] ? "участвует" : "не участвует")}";
+                }
                 string trig = el.Trigger == 1 ? "B (это 1)" : "A (это 0)";
                 return $"T{row + 1}, C{col + 1}: значение {(el.Bit ? 1 : 0)}; триггер {trig}" +
                        (el.Struck ? "; единица вычеркнута" : "") +
@@ -248,13 +258,29 @@ public class LzsCanvas : Control
         using var warn = new SolidBrush(Theme.Warn);
         using var ghost = new SolidBrush(Theme.Border);
 
+        bool light = Theme.IsLight;
         float cx(int c) => L.X0 + (c + 0.5f) * L.CW;
         float cy(int r) => L.Y0 + (r + 0.5f) * L.CH;
-        bool light = Theme.IsLight;
+        if (TwoLayer)
+        {
+            using var upperBrush = new SolidBrush(light ? Color.FromArgb(40, 100, 190) : Color.FromArgb(120, 180, 255));
+            using var lowerBrush = new SolidBrush(light ? Color.FromArgb(0, 130, 120) : Color.FromArgb(80, 210, 190));
+            g.DrawString("Cв — верхний слой", Theme.Ui(8f, FontStyle.Bold), upperBrush, new PointF(6, L.Y0 - 106));
+            g.DrawString("Cн — нижний слой", Theme.Ui(8f, FontStyle.Bold), lowerBrush, new PointF(6, L.Y0 - 90));
+            g.DrawString("MX", Theme.Ui(8.5f, FontStyle.Bold), muted, new PointF(6, L.Y0 - 70));
+            g.DrawString("MY", Theme.Ui(8.5f, FontStyle.Bold), muted, new PointF(6, L.Y0 - 54));
+        }
+        else
+        {
+            g.DrawString("MX", Theme.Ui(8.5f, FontStyle.Bold), muted, new PointF(6, L.Y0 - 76));
+            g.DrawString("MY", Theme.Ui(8.5f, FontStyle.Bold), muted, new PointF(6, L.Y0 - 18));
+        }
         Color wireCol = light ? Color.FromArgb(90, 28, 40, 56) : Color.FromArgb(220, 195, 208, 226);
         Color activeCol = light ? Color.FromArgb(220, 195, 20, 20) : Color.FromArgb(255, 238, 80, 70);
         Color elemOn = light ? Color.FromArgb(150, 0, 170, 170) : Color.FromArgb(150, 0, 200, 200);
         Color bandSel = light ? Color.FromArgb(110, 255, 236, 180) : Color.FromArgb(60, 90, 70, 25);
+        Color upperCol = light ? Color.FromArgb(40, 100, 190) : Color.FromArgb(120, 180, 255);
+        Color lowerCol = light ? Color.FromArgb(0, 130, 120) : Color.FromArgb(80, 210, 190);
         Color cellText = light ? Color.FromArgb(18, 22, 30) : Color.FromArgb(242, 246, 252);
         Color signalCol = activeCol, passedCol = activeCol;
         float signalW = 3.2f;
@@ -299,7 +325,7 @@ public class LzsCanvas : Control
             }
             using (var bitBrush = new SolidBrush(open ? Theme.Text : (light ? Color.White : Color.FromArgb(10, 20, 16))))
                 g.DrawString(open ? "1" : "0", Theme.Ui(8.5f, FontStyle.Bold), bitBrush, circle, Center());
-            g.DrawString($"C{c + 1}", Theme.Ui(10.5f, FontStyle.Bold), text,
+            g.DrawString($"C{c + 1} · {env.Matrix.Minterms[c]}", Theme.Ui(9.5f, FontStyle.Bold), text,
                 new RectangleF(x - 26, L.Y0 - 88, 52, 16), Center());
             g.DrawString("s", Theme.Ui(8.5f), muted, new RectangleF(x + 9, L.Y0 - 78, 14, 12), new StringFormat());
         }
@@ -317,6 +343,10 @@ public class LzsCanvas : Control
             if (!open) g.FillEllipse(ghost, circle);
             using (var bitBrush = new SolidBrush(Theme.Text))
                 g.DrawString(open ? "1" : "0", Theme.Ui(8.5f, FontStyle.Bold), bitBrush, circle, Center());
+            float tf = Math.Clamp(L.CH * 0.18f, 8.5f, 10.5f);
+            g.DrawString(env.Matrix.Rows[r].ToConjunction(env.Matrix.NVars), Theme.Ui(tf), muted,
+                new RectangleF(6, y - 10, L.X0 - 116, 20),
+                new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center });
             g.DrawString($"T{r + 1}", Theme.Ui(10.5f, FontStyle.Bold), text,
                 new RectangleF(L.X0 - 108, y - 9, 34, 18), new StringFormat { Alignment = StringAlignment.Far });
 
@@ -408,10 +438,45 @@ public class LzsCanvas : Control
                     : el.Bit ? elemOn : (light ? Color.White : Color.FromArgb(16, 24, 36)));
                 g.FillRectangle(fill, a);
                 g.FillRectangle(fill, b);
-                g.DrawRectangle(pen, a.X, a.Y, a.Width, a.Height);
-                g.DrawRectangle(pen, b.X, b.Y, b.Width, b.Height);
+                if (TwoLayer)
+                {
+                    using var upPen = new Pen(visStruck ? wireCol : upperCol, 2.0f);
+                    using var lowPen = new Pen(visStruck ? wireCol : lowerCol, 2.0f);
+                    g.DrawRectangle(upPen, a.X, a.Y, a.Width, a.Height);
+                    g.DrawRectangle(lowPen, b.X, b.Y, b.Width, b.Height);
+                }
+                else
+                {
+                    g.DrawRectangle(pen, a.X, a.Y, a.Width, a.Height);
+                    g.DrawRectangle(pen, b.X, b.Y, b.Width, b.Height);
+                }
 
-                if (true)
+                if (TwoLayer)
+                {
+                    float letterPt = Math.Max(7f, Math.Min(10.5f, sw * 0.55f));
+                    using var trigBrush = new SolidBrush(visStruck ? (light ? Color.FromArgb(120, 130, 145) : Color.FromArgb(110, 122, 140)) : cellText);
+                    string upperState = el.UpperTrigger == 1 ? "B" : "A";
+                    string lowerState = el.LowerTrigger == 1 ? "B" : "A";
+                    g.DrawString(upperState, Theme.Ui(letterPt, FontStyle.Bold), trigBrush,
+                        new RectangleF(a.X, a.Y - 1, a.Width, a.Height), Center());
+                    g.DrawString(lowerState, Theme.Ui(letterPt, FontStyle.Bold), trigBrush,
+                        new RectangleF(b.X, b.Y - 1, b.Width, b.Height), Center());
+                    using var upTag = new SolidBrush(visStruck ? wireCol : upperCol);
+                    using var lowTag = new SolidBrush(visStruck ? wireCol : lowerCol);
+                    float tagPt = Math.Max(6f, Math.Min(8f, sw * 0.32f));
+                    g.DrawString("в", Theme.Ui(tagPt, FontStyle.Bold), upTag, a.X + 1, a.Y - 1);
+                    g.DrawString("н", Theme.Ui(tagPt, FontStyle.Bold), lowTag, b.X + 1, b.Y - 1);
+                    var bitRect = new RectangleF(mx + sw * 0.35f, my - sh * 1.45f, sw, sh);
+                    using var bitBrush = new SolidBrush(visStruck ? (light ? Color.FromArgb(150, 150, 150) : Color.FromArgb(145, 150, 160)) : (light ? Color.FromArgb(210, 155, 0) : Color.FromArgb(255, 220, 50)));
+                    g.DrawString(el.Bit ? "1" : "0", Theme.Ui(letterPt + 0.5f, FontStyle.Bold), bitBrush, bitRect, Center());
+                    if (visStruck)
+                    {
+                        using var strike = new Pen(light ? Color.FromArgb(150, 120, 105, 90) : Color.FromArgb(200, 150, 160, 175), 1.6f);
+                        g.DrawLine(strike, bitRect.Left, bitRect.Top, bitRect.Right, bitRect.Bottom);
+                        g.DrawLine(strike, bitRect.Right, bitRect.Top, bitRect.Left, bitRect.Bottom);
+                    }
+                }
+                else if (true)
                 {
                     float letterPt = Math.Max(7f, Math.Min(10.5f, sw * 0.55f));
                     using var trigBrush = new SolidBrush(visStruck ? (light ? Color.FromArgb(120, 130, 145) : Color.FromArgb(110, 122, 140)) : cellText);
@@ -421,7 +486,7 @@ public class LzsCanvas : Control
                         new RectangleF(b.X, b.Y - 1, b.Width, b.Height), Center());
                 }
 
-                if (visStruck)
+                if (visStruck && !TwoLayer)
                 {
                     using var strike = new Pen(light ? Color.FromArgb(150, 120, 105, 90) : Color.FromArgb(200, 150, 160, 175), 1.8f);
                     g.DrawLine(strike, a.Left, a.Top, a.Right, a.Bottom);
@@ -540,9 +605,10 @@ public class LzsCanvas : Control
                     if (p >= th) doneMicro++;
                 }
             }
-            string phase = p < 0.30f ? $"Шаг 1. Выбор столбца: выбран самый тесный — набор {stp?.ColumnLabel} (C{curCol + 1}), в нём {stp?.ColumnOnes ?? 0} ед."
-                 : p < 0.55f ? $"Шаг 2. Выбор строки: R{curRow + 1} покрывает {nStrike} ед. в этом столбце"
-                : $"Шаг 3. Вычёркивание: R{curRow + 1}, единица {Math.Min(nStrike, doneMicro + 1)} из {nStrike}";
+            int tact = stp?.Index ?? 0;
+            string phase = p < 0.30f ? $"Такт {tact}, фаза 1/3 — выбор столбца: набор {stp?.ColumnLabel} (C{curCol + 1}), единиц {stp?.ColumnOnes ?? 0}"
+                 : p < 0.55f ? $"Такт {tact}, фаза 2/3 — выбор строки: T{curRow + 1} (R{curRow + 1}) покрывает {nStrike} ед."
+                : $"Такт {tact}, фаза 3/3 — вычёркивание: T{curRow + 1}, единица {Math.Min(nStrike, doneMicro + 1)} из {nStrike}";
             if (phase != _lastPhase) { _lastPhase = phase; PhaseChanged?.Invoke(phase); }
         }
         else if (env.Steps.Count > 0)

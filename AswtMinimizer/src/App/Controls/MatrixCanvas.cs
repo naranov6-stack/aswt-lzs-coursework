@@ -13,6 +13,7 @@ public class MatrixCanvas : Control
     private CoverMatrix? _matrix;
     private readonly HashSet<int> _selectedRows = new();
     private readonly HashSet<int> _greedyRows = new();
+    private readonly HashSet<int> _candidateRows = new();
     private int _activeStep = -1;
     private int _activeColumn = -1;
     private int _activeRow = -1;
@@ -38,6 +39,9 @@ public class MatrixCanvas : Control
         };
     }
 
+    public CoverMatrix? Matrix => _matrix;
+    public float MaxCell { get; set; } = 26f;
+    public float RowHeightOverride { get; set; } = 30f;
     public bool ShowGreedy { get; set; }
     public bool Animate { get; set; }
 
@@ -46,6 +50,7 @@ public class MatrixCanvas : Control
         _matrix = matrix;
         _selectedRows.Clear();
         _greedyRows.Clear();
+        _candidateRows.Clear();
         _activeStep = -1;
         _activeColumn = -1;
         _activeRow = -1;
@@ -63,6 +68,22 @@ public class MatrixCanvas : Control
     {
         _greedyRows.Clear();
         foreach (int r in rows) _greedyRows.Add(r);
+        Invalidate();
+    }
+
+    public void SetCandidates(IEnumerable<int> rows)
+    {
+        _candidateRows.Clear();
+        foreach (int r in rows) _candidateRows.Add(r);
+        Invalidate();
+    }
+
+    /// <summary>Подсветка активного столбца и строки точного поиска.</summary>
+    public void SetActive(int column, int row)
+    {
+        _activeColumn = column;
+        _activeRow = row;
+        _timer.Enabled = row >= 0;
         Invalidate();
     }
 
@@ -90,7 +111,7 @@ public class MatrixCanvas : Control
         if (_matrix == null) return 24;
         float avail = Width - LeftGutter - 18f;
         float byWidth = avail / Math.Max(1, _matrix.ColumnCount);
-        return Math.Clamp(byWidth, 7f, 26f);
+        return Math.Clamp(byWidth, 7f, MaxCell);
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -109,7 +130,7 @@ public class MatrixCanvas : Control
 
         float cell = CellSize();
         float cellW = cell;
-        float cellH = Math.Min(cell + 4, RowHeight);
+        float cellH = Math.Min(cell + 4, RowHeightOverride);
         float gridTop = HeaderHeight + 6;
         float gridLeft = LeftGutter;
 
@@ -155,6 +176,7 @@ public class MatrixCanvas : Control
             float y = gridTop + i * cellH;
             bool selected = _selectedRows.Contains(i);
             bool greedyRow = ShowGreedy && _greedyRows.Contains(i);
+            bool candidate = _candidateRows.Contains(i);
             bool active = i == _activeRow;
 
             var rowRect = new RectangleF(4, y - 1, Width - 10, cellH + 2);
@@ -174,11 +196,16 @@ public class MatrixCanvas : Control
                 using var b = new SolidBrush(Color.FromArgb(22, Theme.Warn));
                 g.FillRectangle(b, new RectangleF(4, y - 1, Width - 10, cellH + 2));
             }
+            else if (candidate)
+            {
+                using var b = new SolidBrush(Color.FromArgb(28, Theme.Warn));
+                g.FillRectangle(b, new RectangleF(4, y - 1, Width - 10, cellH + 2));
+            }
 
             // подпись строки: R_i и конъюнкция
-            var rowLabel = $"R{i}";
+            var rowLabel = $"T{i + 1}";
             var conj = _matrix.Rows[i].ToConjunction(_matrix.NVars);
-            var labelColor = selected ? Theme.Violet : (active ? Theme.Accent : Theme.Muted);
+            var labelColor = selected ? Theme.Violet : (active ? Theme.Accent : (candidate ? Theme.Warn : Theme.Muted));
             g.DrawString(rowLabel, Theme.Mono(8f), new SolidBrush(labelColor), new PointF(8, y + 6));
             g.DrawString(conj, Theme.Ui(9f), new SolidBrush(selected ? Theme.Text : Theme.Dim),
                 new PointF(40, y + 5));
@@ -204,6 +231,7 @@ public class MatrixCanvas : Control
                     if (active) c = Theme.Accent;
                     else if (selected) c = Theme.Violet;
                     else if (greedyRow) c = Color.FromArgb(190, Theme.Warn);
+                    else if (candidate) c = Theme.Warn;
                     else c = Theme.CellOn;
                     using var brush = new SolidBrush(c);
                     if (s >= 8) g.FillPath(brush, Theme.RoundedRect(rect, 2.2f));

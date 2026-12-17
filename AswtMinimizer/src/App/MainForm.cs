@@ -16,9 +16,11 @@ public class MainForm : Form, IAppHost
     private readonly InputView _inputView;
     private readonly SolveView _solveView;
     private readonly LzsView _lzsView;
+    private readonly ExactView _exactView;
     private readonly BenchView _benchView;
     private readonly HelpView _helpView;
     private readonly FlatButton _themeButton = new();
+    private readonly ToolTip _tip = new();
     private int _current = -1;
 
     public AppState State { get; } = new();
@@ -31,6 +33,29 @@ public class MainForm : Form, IAppHost
         AppSettings.Load();
         Theme.Set(AppSettings.Light);
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+        try
+        {
+            string exeName = Path.GetFileNameWithoutExtension(Environment.ProcessPath ?? Environment.GetCommandLineArgs()[0]);
+            bool flag = exeName.Contains("Lzs", StringComparison.OrdinalIgnoreCase);
+            bool exact = exeName.Contains("Exact", StringComparison.OrdinalIgnoreCase);
+            bool semi = exeName.Contains("Semi", StringComparison.OrdinalIgnoreCase);
+            bool two = exeName.Contains("Two", StringComparison.OrdinalIgnoreCase);
+            foreach (string a in Environment.GetCommandLineArgs())
+            {
+                if (string.Equals(a, "--lzs-only", StringComparison.OrdinalIgnoreCase)) flag = true;
+                if (string.Equals(a, "--exact-only", StringComparison.OrdinalIgnoreCase)) exact = true;
+                if (string.Equals(a, "--semi", StringComparison.OrdinalIgnoreCase)) semi = true;
+                if (string.Equals(a, "--two-layer", StringComparison.OrdinalIgnoreCase)) two = true;
+            }
+            // Финальная сборка по умолчанию двухслойная. Страховочные режимы
+            // (--lzs-only, --semi, --exact-only) остаются однослойными.
+            if (!two && !exact && !semi && !flag) two = true;
+            State.ExactOnly = exact;
+            State.TwoLayer = two && !exact;
+            State.Semi = semi && !exact && !two;
+            State.LzsOnly = flag && !exact && !semi && !two;
+        }
+        catch { }
 
         Text = "";
         ShowIcon = false;
@@ -46,6 +71,7 @@ public class MainForm : Form, IAppHost
         _inputView = new InputView(this);
         _solveView = new SolveView(this);
         _lzsView = new LzsView(this);
+        _exactView = new ExactView(this);
         _benchView = new BenchView(this);
         _helpView = new HelpView(this);
 
@@ -68,7 +94,7 @@ public class MainForm : Form, IAppHost
         _status.Paint += StatusPaint;
         Controls.Add(_status);
 
-        foreach (var v in new Control[] { _inputView, _lzsView })
+        foreach (var v in new Control[] { _inputView, _lzsView, _exactView })
         {
             v.Dock = DockStyle.Fill;
             v.Visible = false;
@@ -78,7 +104,7 @@ public class MainForm : Form, IAppHost
         _nav = new[]
         {
             new NavItem { Text = "Исходная функция", Icon = NavItem.IconKind.Table },
-            new NavItem { Text = "Среда ЛЗС", Icon = NavItem.IconKind.Chip }
+            new NavItem { Text = State.ExactOnly ? "Точный поиск" : "Среда ЛЗС", Icon = NavItem.IconKind.Chip }
         };
         for (int i = _nav.Length - 1; i >= 0; i--)
         {
@@ -107,6 +133,7 @@ public class MainForm : Form, IAppHost
         _themeButton.Font = Theme.Ui(11f);
         _themeButton.Size = new Size(38, 28);
         _themeButton.Click += (_, _) => ToggleTheme();
+        _tip.SetToolTip(_themeButton, "Переключить светлую / тёмную тему");
         _header.Controls.Add(_themeButton);
 
         Navigate(0);
@@ -158,9 +185,10 @@ public class MainForm : Form, IAppHost
         Control target = index switch
         {
             0 => _inputView,
-            _ => _lzsView
+            _ => State.ExactOnly ? _exactView : _lzsView
         };
         if (target == _lzsView && (_lzsView.EnvironmentIsEmpty || State.Result == null)) _lzsView.Rebuild();
+        if (target == _exactView && State.Result != null) _exactView.Rebuild();
         foreach (Control c in _content.Controls) c.Visible = c == target;
         target.Visible = true;
         _sidebar.Invalidate();
@@ -194,6 +222,10 @@ public class MainForm : Form, IAppHost
     internal void ShowLzsTipState() => _lzsView.TipForShot();
 
     internal void ShowLzsPulseState() => _lzsView.PulseForShot();
+
+    internal void ShowExactFinal() => _exactView.ShowFinalForShot();
+
+    internal void ShowLzsManual() => _lzsView.ManualDemoForShot();
 
     internal void ShowBenchProgressDemo() => _benchView.ShowProgressDemo(209, 240, "n = 8: задача 9 из 40");
 
@@ -236,7 +268,7 @@ public class MainForm : Form, IAppHost
             }
             State.Result = result;
             _solveView.Bind(result);
-            _lzsView.Rebuild();
+            if (State.ExactOnly) _exactView.Rebuild(); else _lzsView.Rebuild();
             _inputView.ShowSolution(result);
             Navigate(1);
 
@@ -249,7 +281,9 @@ public class MainForm : Form, IAppHost
                 return;
             }
 
-            if (fast)
+            if (State.LzsOnly && result.Exact is { } exL)
+                SetStatus($"ЛЗС: {exL.Terms} {Imp(exL.Terms)}, {exL.Literals} {Lit(exL.Literals)}");
+            else if (State.Semi || fast)
                 SetStatus($"ЛЗС: {result.Greedy!.Terms} {Imp(result.Greedy.Terms)}, {result.Greedy.Literals} {Lit(result.Greedy.Literals)}");
             else if (result.Exact is { } ex)
                 SetStatus($"Минимальное покрытие (точный перебор): {ex.Terms} {Imp(ex.Terms)}, {ex.Literals} {Lit(ex.Literals)}");
@@ -316,6 +350,7 @@ public class MainForm : Form, IAppHost
         _themeButton.Text = Theme.IsLight ? "☾" : "☀";
         _benchView.RefreshTheme();
         _lzsView.RefreshTheme();
+        _exactView.RefreshTheme();
         SetStatus(Theme.IsLight ? "Включена светлая тема" : "Включена тёмная тема");
         Invalidate(true);
         _header.Invalidate();
@@ -384,20 +419,11 @@ public class MainForm : Form, IAppHost
                     g.FillEllipse(b, logo.X + 9 + c * 8.5f, logo.Y + 9 + r * 8.5f, 4.6f, 4.6f);
                 }
 
-        g.DrawString("Модель ЛЗС", Theme.Display(16f), new SolidBrush(Theme.Text), 80, 12);
-        g.DrawString("Потактовый выбор в среде и минимальное покрытие",
-            Theme.Ui(9f), new SolidBrush(Theme.Muted), 80, 40);
-
-        // правый статус
-        var font = Theme.Ui(8.5f, FontStyle.Bold);
-        var text = "C# 12 · .NET 8";
-        var size = g.MeasureString(text, font);
-        float w = size.Width + 26;
-        var pill = new RectangleF(_header.Width - w - 26, 24, w, 28);
-        Theme.FillRounded(g, pill, 14, Theme.Chip);
-        Theme.DrawRounded(g, pill, 14, Theme.Border, 1f);
-        var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        g.DrawString(text, font, new SolidBrush(Theme.Accent), pill, sf);
+        g.DrawString(State.ExactOnly ? "Точный поиск" : "Модель ЛЗС", Theme.Display(16f), new SolidBrush(Theme.Text), 80, 12);
+        string subtitle = State.ExactOnly ? "Пошаговый точный поиск минимального покрытия"
+            : State.TwoLayer ? "Верхний слой Cв · нижний слой Cн"
+            : (State.LzsOnly || State.Semi) ? "Потактовый выбор в среде" : "Потактовый выбор в среде и минимальное покрытие";
+        g.DrawString(subtitle, Theme.Ui(9f), new SolidBrush(Theme.Muted), 80, 40);
 
         using var line = new Pen(Theme.BorderSoft, 1f);
         g.DrawLine(line, 0, _header.Height - 1, _header.Width, _header.Height - 1);

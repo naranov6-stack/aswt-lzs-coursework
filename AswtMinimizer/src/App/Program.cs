@@ -10,6 +10,18 @@ public sealed class AppState
 
     /// <summary>Быстрый режим: точный перебор не выполняется, ответ — жадное покрытие.</summary>
     public bool FastMode { get; set; }
+
+    /// <summary>Отдельная сборка «только ЛЗС»: без сравнения, с минимальным покрытием.</summary>
+    public bool LzsOnly { get; set; }
+
+    /// <summary>Отдельная сборка с пошаговым точным поиском вместо среды ЛЗС.</summary>
+    public bool ExactOnly { get; set; }
+
+    /// <summary>Полуфинальная сборка: среда ЛЗС, но без сравнения с минимумом.</summary>
+    public bool Semi { get; set; }
+
+    /// <summary>Вариант с двумя слоями элементов (верхний Cв и нижний Cн).</summary>
+    public bool TwoLayer { get; set; }
     public Core.MinimizationResult? Result { get; set; }
 }
 
@@ -71,9 +83,19 @@ internal static class Program
                 ScreenshotRunner.RunLzsView(args[1]);
                 return;
             }
+            if (args.Length >= 2 && args[0] == "--shot-exactview")
+            {
+                ScreenshotRunner.RunExactView(args[1]);
+                return;
+            }
             if (args.Length >= 2 && args[0] == "--shot-lzs")
             {
                 ScreenshotRunner.RunLzsPreview(args[1]);
+                return;
+            }
+            if (args.Length >= 2 && args[0] == "--shot-lzs-manual")
+            {
+                ScreenshotRunner.RunLzsManual(args[1]);
                 return;
             }
             if (args.Length >= 2 && args[0] == "--shot-lzs-tip")

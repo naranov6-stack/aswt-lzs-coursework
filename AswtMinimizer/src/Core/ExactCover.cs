@@ -26,6 +26,23 @@ public sealed class CoverSolution
     public override string ToString() => $"{Terms} термов, {Literals} букв";
 }
 
+/// <summary>Одно событие трассировки точного поиска для пошаговой визуализации.</summary>
+public sealed class ExactEvent
+{
+    public string Kind { get; init; } = "";
+    public long Node { get; init; }
+    public int UncoveredCount { get; init; }
+    public int LowerBound { get; init; }
+    public int BranchColumn { get; init; } = -1;
+    public int[] Candidates { get; init; } = Array.Empty<int>();
+    public int[] CurrentRows { get; init; } = Array.Empty<int>();
+    public int[] BestRows { get; init; } = Array.Empty<int>();
+    public int CurrentTerms { get; init; }
+    public int CurrentLiterals { get; init; }
+    public int BestTerms { get; init; }
+    public int BestLiterals { get; init; }
+}
+
 /// <summary>
 /// Точный поиск минимального покрытия импликантной матрицы.
 ///
@@ -61,11 +78,13 @@ public static class ExactCover
         public int Best2 = int.MaxValue;
         public readonly Dictionary<BitSet, (int First, int Second)> Memo = new();
         public System.Threading.CancellationToken Token;
+        public List<ExactEvent>? Trace;
+        public int TraceLimit = 600;
     }
 
     public static CoverSolution Solve(CoverMatrix matrix, CoverMode mode = CoverMode.LiteralsFirst,
         TimeSpan? timeLimit = null, long nodeLimit = 20_000_000,
-        System.Threading.CancellationToken token = default)
+        System.Threading.CancellationToken token = default, List<ExactEvent>? trace = null)
     {
         var sw = Stopwatch.StartNew();
         var ctx = new Context
@@ -79,7 +98,8 @@ public static class ExactCover
             NodeLimit = nodeLimit,
             TimeLimit = timeLimit ?? TimeSpan.FromSeconds(15),
             Token = token,
-            Watch = sw
+            Watch = sw,
+            Trace = trace
         };
 
         for (int i = 0; i < matrix.Rows.Count; i++)
@@ -183,6 +203,12 @@ public static class ExactCover
         return ctx.Cost2[a] <= ctx.Cost2[b];
     }
 
+    private static void TraceAdd(Context ctx, ExactEvent ev)
+    {
+        if (ctx.Trace == null || ctx.Trace.Count >= ctx.TraceLimit) return;
+        ctx.Trace.Add(ev);
+    }
+
     private static void Search(Context ctx, BitSet uncovered, int cur1, int cur2, List<int> current)
     {
         ctx.Nodes++;
@@ -201,18 +227,42 @@ public static class ExactCover
                 ctx.Best2 = cur2;
                 ctx.Best = new List<int>(current);
             }
+            TraceAdd(ctx, new ExactEvent
+            {
+                Kind = "solution", Node = ctx.Nodes, UncoveredCount = 0,
+                CurrentTerms = cur1, CurrentLiterals = cur2,
+                CurrentRows = current.ToArray(), BestTerms = ctx.Best1, BestLiterals = ctx.Best2,
+                BestRows = ctx.Best.ToArray()
+            });
             return;
         }
 
         // уже рассматривали это состояние с не худшей стоимостью
         if (ctx.Memo.TryGetValue(uncovered, out var seen) &&
-            (seen.First < cur1 || (seen.First == cur1 && seen.Second <= cur2))) return;
+            (seen.First < cur1 || (seen.First == cur1 && seen.Second <= cur2)))
+        {
+            TraceAdd(ctx, new ExactEvent
+            {
+                Kind = "memo", Node = ctx.Nodes, UncoveredCount = uncovered.Count,
+                CurrentTerms = cur1, CurrentLiterals = cur2, CurrentRows = current.ToArray(),
+                BestTerms = ctx.Best1, BestLiterals = ctx.Best2, BestRows = ctx.Best.ToArray()
+            });
+            return;
+        }
         if (ctx.Memo.Count > 400_000) ctx.Memo.Clear();
         ctx.Memo[uncovered] = (cur1, cur2);
 
         int lb = LowerBound(ctx, uncovered);
-        if (cur1 + lb > ctx.Best1) return;
-        if (cur1 + lb == ctx.Best1 && cur2 >= ctx.Best2) return;
+        if (cur1 + lb > ctx.Best1 || (cur1 + lb == ctx.Best1 && cur2 >= ctx.Best2))
+        {
+            TraceAdd(ctx, new ExactEvent
+            {
+                Kind = "prune", Node = ctx.Nodes, UncoveredCount = uncovered.Count, LowerBound = lb,
+                CurrentTerms = cur1, CurrentLiterals = cur2, CurrentRows = current.ToArray(),
+                BestTerms = ctx.Best1, BestLiterals = ctx.Best2, BestRows = ctx.Best.ToArray()
+            });
+            return;
+        }
 
         // ветвление по столбцу с наименьшим числом покрывающих строк
         int branchCol = -1;
@@ -245,6 +295,13 @@ public static class ExactCover
             int nb = ctx.RowMasks[b].AndWith(uncovered).Count;
             if (na != nb) return nb.CompareTo(na);
             return a.CompareTo(b);
+        });
+
+        TraceAdd(ctx, new ExactEvent
+        {
+            Kind = "branch", Node = ctx.Nodes, UncoveredCount = uncovered.Count, LowerBound = lb,
+            BranchColumn = branchCol, Candidates = candidates.ToArray(), CurrentTerms = cur1, CurrentLiterals = cur2,
+            CurrentRows = current.ToArray(), BestTerms = ctx.Best1, BestLiterals = ctx.Best2, BestRows = ctx.Best.ToArray()
         });
 
         foreach (int r in candidates)

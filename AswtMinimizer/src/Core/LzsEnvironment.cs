@@ -19,6 +19,10 @@ public sealed class LzsElement
     /// <summary>Внутреннее состояние триггера: 1 — единица ещё не вычеркнута, 0 — вычеркнута.</summary>
     public int Trigger { get; internal set; }
     public int PreviousTrigger { get; internal set; }
+    /// <summary>Состояние триггера верхнего слоя (Cв): 0 — A, 1 — B.</summary>
+    public int UpperTrigger { get; internal set; }
+    /// <summary>Состояние триггера нижнего слоя (Cн): 0 — A, 1 — B.</summary>
+    public int LowerTrigger { get; internal set; }
     public bool Struck { get; internal set; }
     public bool InSelectedColumn { get; internal set; }
     public bool InSelectedRow { get; internal set; }
@@ -61,6 +65,7 @@ public sealed class LzsEnvironment
     private readonly bool[,] _struck;
     private readonly bool[] _columnClosed;
     private readonly bool[] _rowUsed;
+    private HashSet<int>? _exactRows;
 
     public LzsEnvironment(CoverMatrix matrix)
     {
@@ -92,6 +97,13 @@ public sealed class LzsEnvironment
     /// <summary>Вертикальная маска MY: true — строка может участвовать в такте.</summary>
     public bool[] RowMask { get; }
 
+    /// <summary>Ограничить кандидатов строками заранее найденного минимального покрытия.</summary>
+    public void SetExactRows(IEnumerable<int> rows)
+    {
+        _exactRows = new HashSet<int>(rows);
+        Reset();
+    }
+
     public int SelectedColumn { get; private set; } = -1;
     public int SelectedRow { get; private set; } = -1;
     public int UncoveredCount { get; private set; }
@@ -107,6 +119,8 @@ public sealed class LzsEnvironment
                 Elements[r, c].Struck = false;
                 Elements[r, c].Trigger = Elements[r, c].Bit ? 1 : 0;
                 Elements[r, c].PreviousTrigger = Elements[r, c].Trigger;
+                Elements[r, c].UpperTrigger = 0;
+                Elements[r, c].LowerTrigger = 0;
                 Elements[r, c].InSelectedColumn = false;
                 Elements[r, c].InSelectedRow = false;
                 Elements[r, c].JustStruck = false;
@@ -114,7 +128,7 @@ public sealed class LzsEnvironment
         for (int c = 0; c < Columns; c++) _columnClosed[c] = false;
         for (int r = 0; r < Rows; r++) _rowUsed[r] = false;
         for (int c = 0; c < Columns; c++) ColumnMask[c] = true;
-        for (int r = 0; r < Rows; r++) RowMask[r] = true;
+        for (int r = 0; r < Rows; r++) RowMask[r] = _exactRows == null || _exactRows.Contains(r);
         SelectedColumn = -1;
         SelectedRow = -1;
         Candidates = Array.Empty<LzsCandidate>();
@@ -151,8 +165,11 @@ public sealed class LzsEnvironment
         {
             Elements[r, col].InSelectedColumn = true;
             // MY := X(a): в маске остаются только строки с единицей в выбранном столбце
-            RowMask[r] = Elements[r, col].Bit && !_struck[r, col];
+            RowMask[r] = (_exactRows == null || _exactRows.Contains(r)) && Elements[r, col].Bit && !_struck[r, col];
         }
+
+        for (int r = 0; r < Rows; r++)
+            if (Elements[r, col].Bit && !_struck[r, col]) Elements[r, col].UpperTrigger = 1;
 
         var list = new List<LzsCandidate>();
         for (int r = 0; r < Rows; r++)
@@ -177,7 +194,11 @@ public sealed class LzsEnvironment
             for (int c = 0; c < Columns; c++)
                 Elements[r, c].InSelectedRow = false;
         SelectedRow = row;
-        for (int c = 0; c < Columns; c++) Elements[row, c].InSelectedRow = true;
+        for (int c = 0; c < Columns; c++)
+        {
+            Elements[row, c].InSelectedRow = true;
+            if (Elements[row, c].Bit && !_struck[row, c]) Elements[row, c].LowerTrigger = 1;
+        }
         return true;
     }
 
@@ -217,6 +238,8 @@ public sealed class LzsEnvironment
             Elements[SelectedRow, c].Struck = true;
             Elements[SelectedRow, c].PreviousTrigger = Elements[SelectedRow, c].Trigger;
             Elements[SelectedRow, c].Trigger = 0;
+            Elements[SelectedRow, c].UpperTrigger = 1;
+            Elements[SelectedRow, c].LowerTrigger = 1;
             Elements[SelectedRow, c].JustStruck = true;
             struck++;
         }
@@ -265,7 +288,7 @@ public sealed class LzsEnvironment
         SelectedColumn = -1;
         SelectedRow = -1;
         Candidates = Array.Empty<LzsCandidate>();
-        for (int r = 0; r < Rows; r++) RowMask[r] = true;
+        for (int r = 0; r < Rows; r++) RowMask[r] = _exactRows == null || _exactRows.Contains(r);
     }
 
     /// <summary>Формула ДНФ по выбранным строкам.</summary>

@@ -179,7 +179,14 @@ public class InputView : UserControl
         _actionCard.Controls.Add(_solve);
 
         _hint.Text = "Выберите единичные наборы функции и нажмите «Минимизировать».\n" +
-                     "Программа построит сокращённую ДНФ, импликантную матрицу и найдёт минимальное покрытие.";
+                     "Программа построит сокращённую ДНФ, импликантную матрицу и найдёт минимальное покрытие.\n" +
+                     "Критерий: «По буквам» — минимум букв; «По числу импликант» — минимум импликант.\n" +
+                     "X1 — младший разряд.";
+        if (_host.State.ExactOnly)
+            _hint.Text = "Выберите единичные наборы функции и нажмите «Минимизировать».\n" +
+                         "Программа построит сокращённую ДНФ, импликантную матрицу и выполнит точный поиск покрытия.\n" +
+                         "Критерий: «По буквам» — минимум букв; «По числу импликант» — минимум импликант.\n" +
+                         "X1 — младший разряд.";
         _hint.Font = Theme.Ui(8.5f);
         _hint.ForeColor = Theme.Dim;
         _actionCard.Controls.Add(_hint);
@@ -226,6 +233,8 @@ public class InputView : UserControl
     {
         _host.State.Minterms = _table.SelectedMinterms.OrderBy(x => x).ToList();
         _host.State.Result = null;
+        _host.SetStatus("Готово");
+        _mintermInput.Text = string.Join(", ", _host.State.Minterms);
         _counter.Text = $"наборов: {_host.State.Minterms.Count} из {(1 << _table.Variables)}";
         _counter.Location = new Point(_tableTitle.Right + 12, _tableTitle.Top + 4);
 
@@ -276,19 +285,38 @@ public class InputView : UserControl
 
     private void ApplyMintermText()
     {
+        int limit = 1 << _table.Variables;
         var set = new HashSet<int>();
+        var bad = new List<string>();
         foreach (var part in _mintermInput.Text.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries))
         {
             var token = part.Trim();
+            bool badToken = false;
             if (token.Contains('-'))
             {
                 var bounds = token.Split('-');
                 if (bounds.Length == 2 && int.TryParse(bounds[0], out int a) && int.TryParse(bounds[1], out int b))
-                    for (int i = Math.Min(a, b); i <= Math.Max(a, b); i++) set.Add(i);
+                {
+                    for (int i = Math.Min(a, b); i <= Math.Max(a, b); i++)
+                    {
+                        if (i >= 0 && i < limit) set.Add(i);
+                        else badToken = true;
+                    }
+                }
+                else badToken = true;
             }
-            else if (int.TryParse(token, out int v)) set.Add(v);
+            else if (int.TryParse(token, out int v))
+            {
+                if (v >= 0 && v < limit) set.Add(v);
+                else badToken = true;
+            }
+            else badToken = true;
+            if (badToken) bad.Add(token);
         }
-        _table.SetMinterms(set.Where(v => v >= 0 && v < (1 << _table.Variables)));
+        if (bad.Count > 0)
+            MessageBox.Show("Пропущены неверные или выходящие за диапазон значения: " + string.Join(", ", bad),
+                "Проверьте наборы", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        _table.SetMinterms(set);
         SyncState();
     }
 
@@ -374,7 +402,7 @@ public class InputView : UserControl
         _criterion.SetBounds(px, 78, pw, 36);
         _runMode.SetBounds(px, 146, pw, 36);
         _solve.SetBounds(px, 142, pw, 46);
-        _hint.SetBounds(px, 204, pw, 100);
+        _hint.SetBounds(px, 204, pw, 140);
         _hotKeys.Location = new Point(px, _actionCard.Height - 86);
     }
 }
