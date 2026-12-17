@@ -48,7 +48,8 @@ public class LzsCanvas : Control
     {
         if (_env == null) return;
         var L = BuildLayout();
-        _tipPos = new Point((int)(L.X0 + (col + 0.5f) * L.CW), (int)(L.Y0 + (row + 0.5f) * L.CH));
+        _tipPos = new Point((int)(L.X0 + (col + 0.5f) * L.CW + L.CW * 0.25f),
+            (int)(L.Y0 + (row + 0.5f) * L.CH - L.CH * 0.25f));
         _tipText = HitTip(_tipPos);
         Invalidate();
     }
@@ -129,44 +130,61 @@ public class LzsCanvas : Control
         if (env == null) return "";
         var L = BuildLayout();
         float w = L.Plot.Width, h = L.Plot.Height;
-        int col = (int)((pt.X - L.X0) / L.CW);
-        int row = (int)((pt.Y - L.Y0) / L.CH);
+        int col = (int)Math.Floor((pt.X - L.X0) / L.CW);
+        int row = (int)Math.Floor((pt.Y - L.Y0) / L.CH);
+        float x = L.X0 + (col + 0.5f) * L.CW;
+        float y = L.Y0 + (row + 0.5f) * L.CH;
 
-        if (pt.Y > L.Y0 + h + 18)
+        // нижний ряд обрамления: только квадрат
+        if (col >= 0 && col < env.Columns &&
+            new RectangleF(x - 14, L.Y0 + h + 26, 28, 28).Contains(pt))
         {
-            if (col >= 0 && col < env.Columns)
-                return $"Дополнительный элемент столбца C{col + 1} (нижнее обрамление). " +
-                       $"{(env.ColumnMask[col] ? "Столбец открыт" : "Столбец покрыт")}; в расчёте не участвует";
-            return "";
+            return $"Дополнительный элемент столбца C{col + 1} (нижнее обрамление). " +
+                   $"{(env.ColumnMask[col] ? "Столбец открыт" : "Столбец покрыт")}; в расчёте не участвует";
         }
-        if (pt.X > L.X0 + w + 24)
+
+        // выход R: квадрат и подпись R_i
+        if (row >= 0 && row < env.Rows &&
+            new RectangleF(L.X0 + w + 32, y - 14, 72, 28).Contains(pt))
         {
-            if (row >= 0 && row < env.Rows)
-                return $"R{row + 1} — выход строки T{row + 1}; " +
-                       (env.Steps.Any(st => st.Row == row) ? "импликанта выбрана" : "импликанта ещё не выбрана");
-            return "";
+            return $"R{row + 1} — выход строки T{row + 1}; " +
+                   (env.Steps.Any(st => st.Row == row) ? "импликанта выбрана" : "импликанта ещё не выбрана");
         }
-        if (pt.Y < L.Y0 - 40)
+
+        // столбец C: подпись, кружок и s
+        if (col >= 0 && col < env.Columns &&
+            new RectangleF(x - 28, L.Y0 - 92, 56, 46).Contains(pt))
         {
-            if (col >= 0 && col < env.Columns)
-                return $"C{col + 1} — столбец набора {env.Matrix.Minterms[col]}. Столбец {(env.ColumnMask[col] ? "открыт" : "закрыт")} " +
-                       $"({(env.ColumnMask[col] ? 1 : 0)}); s — служебный вход столбца";
-            return "";
+            return $"C{col + 1} — столбец набора {env.Matrix.Minterms[col]}. Столбец {(env.ColumnMask[col] ? "открыт" : "закрыт")} " +
+                   $"({(env.ColumnMask[col] ? 1 : 0)}); s — служебный вход столбца";
         }
-        if (pt.X < L.X0 - 40)
+
+        // строка T: подпись и кружок
+        if (row >= 0 && row < env.Rows &&
+            new RectangleF(L.X0 - 112, y - 14, 62, 28).Contains(pt))
         {
-            if (row >= 0 && row < env.Rows)
-                return $"T{row + 1} (R{row + 1}) — строка-импликанта {env.Matrix.Rows[row].ToConjunction(env.Matrix.NVars)}. " +
-                       $"Строка {(env.RowMask[row] ? "участвует" : "не участвует")} ({(env.RowMask[row] ? 1 : 0)})";
-            return "";
+            return $"T{row + 1} (R{row + 1}) — строка-импликанта {env.Matrix.Rows[row].ToConjunction(env.Matrix.NVars)}. " +
+                   $"Строка {(env.RowMask[row] ? "участвует" : "не участвует")} ({(env.RowMask[row] ? 1 : 0)})";
         }
+
+        // элемент: только пара квадратов a и b
         if (L.Plot.Contains(pt) && col >= 0 && col < env.Columns && row >= 0 && row < env.Rows)
         {
-            var el = env.Elements[row, col];
-            string trig = el.Trigger == 1 ? "B (это 1)" : "A (это 0)";
-            return $"T{row + 1}, C{col + 1}: значение {(el.Bit ? 1 : 0)}; триггер {trig}" +
-                   (el.Struck ? "; единица вычеркнута" : "") +
-                   $"; столбец {(env.ColumnMask[col] ? "открыт" : "закрыт")}, строка {(env.RowMask[row] ? "участвует" : "не участвует")}";
+            float sw = Math.Max(10f, Math.Min(26f, L.CW / 4.2f));
+            float sh = Math.Max(9f, Math.Min(22f, L.CH / 3.0f));
+            float mx = x + L.CW * 0.25f, my = y - L.CH * 0.25f;
+            var a = new RectangleF(mx - sw * 1.05f, my - sh * 1.05f, sw, sh);
+            var b = new RectangleF(mx - sw * 0.10f, my - sh * 0.10f, sw, sh);
+            var hit = RectangleF.Union(a, b);
+            hit.Inflate(3, 3);
+            if (hit.Contains(pt))
+            {
+                var el = env.Elements[row, col];
+                string trig = el.Trigger == 1 ? "B (это 1)" : "A (это 0)";
+                return $"T{row + 1}, C{col + 1}: значение {(el.Bit ? 1 : 0)}; триггер {trig}" +
+                       (el.Struck ? "; единица вычеркнута" : "") +
+                       $"; столбец {(env.ColumnMask[col] ? "открыт" : "закрыт")}, строка {(env.RowMask[row] ? "участвует" : "не участвует")}";
+            }
         }
         return "";
     }
