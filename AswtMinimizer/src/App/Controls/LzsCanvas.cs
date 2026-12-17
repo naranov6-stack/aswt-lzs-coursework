@@ -270,7 +270,7 @@ public class LzsCanvas : Control
         }
         // MX — горизонтальная маска (столбцы, сверху), MY — вертикальная (строки, слева).
         g.DrawString("MX", Theme.Ui(8.5f, FontStyle.Bold), muted, new PointF(L.X0, L.Y0 - 112));
-        g.DrawString("MY", Theme.Ui(8.5f, FontStyle.Bold), muted, new PointF(6, L.Y0 + h / 2 - 8));
+        g.DrawString("MY", Theme.Ui(8.5f, FontStyle.Bold), muted, new PointF(6, L.Y0 + 4));
         Color wireCol = light ? Color.FromArgb(90, 28, 40, 56) : Color.FromArgb(220, 195, 208, 226);
         Color activeCol = light ? Color.FromArgb(220, 195, 20, 20) : Color.FromArgb(255, 238, 80, 70);
         Color elemOn = light ? Color.FromArgb(150, 0, 170, 170) : Color.FromArgb(150, 0, 200, 200);
