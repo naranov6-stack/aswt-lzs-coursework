@@ -1,0 +1,8 @@
+﻿**/bin/
+**/obj/
+.vs/
+*.user
+*.suo
+settings.json
+*.log
+bench_shots.csv
