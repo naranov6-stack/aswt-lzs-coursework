@@ -421,7 +421,7 @@ public class MainForm : Form, IAppHost
 
         g.DrawString(State.ExactOnly ? "Точный поиск" : "Модель ЛЗС", Theme.Display(16f), new SolidBrush(Theme.Text), 80, 12);
         string subtitle = State.ExactOnly ? "Пошаговый точный поиск минимального покрытия"
-            : State.TwoLayer ? "Верхний слой Cв · нижний слой Cн"
+            : State.TwoLayer ? ""
             : (State.LzsOnly || State.Semi) ? "Потактовый выбор в среде" : "Потактовый выбор в среде и минимальное покрытие";
         g.DrawString(subtitle, Theme.Ui(9f), new SolidBrush(Theme.Muted), 80, 40);
 
