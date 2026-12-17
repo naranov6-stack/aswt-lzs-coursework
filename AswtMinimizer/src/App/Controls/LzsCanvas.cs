@@ -98,7 +98,7 @@ public class LzsCanvas : Control
 
     private Layout BuildLayout()
     {
-        float left = 250, top = 155, right = 150, bottom = 150;
+        float left = 250, top = 140, right = 100, bottom = 100;
         float w = Math.Max(120, Width - left - right);
         float h = Math.Max(80, Height - top - bottom);
         int cols = _env?.Columns ?? 8;

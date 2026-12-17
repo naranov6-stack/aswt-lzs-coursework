@@ -567,7 +567,7 @@ public class LzsView : UserControl
         base.OnResize(e);
         int w = Width, h = Height;
         if (w < 400 || h < 300) return;
-        int right = 480;
+        int right = 440;
         _title.SetBounds(24, 18, 300, 28);
         _help.SetBounds(326, 16, 30, 30);
         _helpPanel.SetBounds(24, 80, w - right - 48, h - 200);
