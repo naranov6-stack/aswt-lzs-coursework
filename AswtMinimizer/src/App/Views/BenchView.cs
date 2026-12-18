@@ -41,8 +41,8 @@ public class BenchView : UserControl
         _cardParams.Controls.Add(_title);
 
         AddCaption(_cardParams, "Переменных (до)", 46);
-        _maxVars.Items = new[] { "4", "5", "6", "7", "8" };
-        _maxVars.SelectedIndex = 4;
+        _maxVars.Items = new[] { "2", "3", "4", "5" };
+        _maxVars.SelectedIndex = 3;
         _cardParams.Controls.Add(_maxVars);
 
         AddCaption(_cardParams, "Задач на точку", 120);
@@ -216,7 +216,7 @@ public class BenchView : UserControl
         _host.SetStatus("Эксперимент: идёт замер производительности…");
         try
         {
-            int maxN = _maxVars.SelectedIndex + 4;
+            int maxN = _maxVars.SelectedIndex + 2;
             int instances = new[] { 10, 20, 40 }[_instances.SelectedIndex];
             var configs = new List<BenchConfig>();
             for (int n = 3; n <= maxN; n++)

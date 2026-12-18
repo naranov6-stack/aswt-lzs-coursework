@@ -77,7 +77,7 @@ internal static class Program
         Console.WriteLine("=== 5. Критерий «по числу импликант»: сверка с перебором ===");
         TestTermsFirst();
 
-        Console.WriteLine("=== 6. Среда ЛЗС: такты и вычеркивание ===");
+        Console.WriteLine("=== 6. Среда ЛЗС: микротакты, обрамление и вычеркивание ===");
         TestLzsEnvironment();
 
         Console.WriteLine("=== 7. Поиск контрпримера для алгоритма ЛЗС ===");
@@ -216,45 +216,64 @@ internal static class Program
     }
 
 
-    /// <summary>Проверка среды ЛЗС: такты, маски, вычеркивание, ручной выбор.</summary>
+    /// <summary>Проверка среды ЛЗС: микротакты, обрамление, нули, маски и итоговое покрытие.</summary>
     private static void TestLzsEnvironment()
     {
         var r = Minimizer.Run(4, new[] { 1, 2, 3, 9, 10, 12, 13, 14 }, withExact: false);
         var env = new LzsEnvironment(r.Matrix!);
         Check(env.UncoveredCount == 8, "ЛЗС: в начале должно быть 8 незакрытых столбцов");
+        Check(env.Phase == LzsPhase.ColumnSearch, "ЛЗС: сначала должна идти фаза поиска столбца");
+        Check(env.ColumnMask.All(x => x), "ЛЗС: в начале MX должна быть единичной");
 
-        // ручной выбор недопустимой строки отклоняется
-        Check(env.SelectColumn(0), "ЛЗС: столбец 1 должен выбираться");
-        int badRow = Enumerable.Range(0, env.Rows).First(x => !env.Candidates.Any(c => c.Row == x));
-        Check(!env.SelectRow(badRow), "ЛЗС: строка вне кандидатов не должна выбираться");
-        Check(env.SelectRow(env.Candidates[0].Row), "ЛЗС: первая строка кандидатов должна выбираться");
-        Check(env.Commit() != null, "ЛЗС: такт должен фиксироваться");
-        Check(env.Steps.Count == 1, "ЛЗС: после такта должна быть одна запись трассировки");
-        Check(!env.IsAlive(env.Steps[0].Row, env.Steps[0].Column), "ЛЗС: покрытая единица должна быть вычеркнута");
+        // первый микротакт фазы столбцов: по одной единице в каждом активном столбце
+        Check(env.Step(), "ЛЗС: первый микротакт должен выполняться");
+        Check(env.ClocksElapsed == 1, "ЛЗС: один вызов Step должен быть одним микротактом");
+        Check(env.LastCrossedOnes.Count > 0, "ЛЗС: в первом микротакте должны вычеркиваться единицы");
+        Check(env.LastCrossedOnes.All(x =>
+                env.Elements[x.Row, x.Col].Bit &&
+                env.Elements[x.Row, x.Col].UpperTrigger == 1),
+            "ЛЗС: вычеркиваться должны именно единицы верхнего слоя");
+        Check(env.Phase == LzsPhase.ColumnSearch && env.SelectedColumn < 0,
+            "ЛЗС: после первого микротакта столбец ещё не должен быть выбран");
 
-        // автоматический проход до конца
+        // доводим фазу столбцов до срабатывания нижнего обрамления
+        int guard = 0;
+        while (env.SelectedColumn < 0 && guard++ < 100)
+            env.Step();
+        Check(env.SelectedColumn >= 0, "ЛЗС: нижнее обрамление должно выбрать столбец");
+        Check(env.Phase == LzsPhase.RowSearch, "ЛЗС: после выбора столбца должна идти фаза строки");
+        Check(env.ColumnExtra[env.SelectedColumn], "ЛЗС: выбранный столбец должен иметь сработавший нижний элемент");
+        Check(env.Candidates.Count > 0, "ЛЗС: после выбора столбца должны появиться кандидаты строк");
+        Check(Enumerable.Range(0, env.Rows).Count(x => env.RowMask[x]) == env.Candidates.Count,
+            "ЛЗС: маска MY должна содержать ровно кандидатов строк");
+
+        // фаза строки: вычёркиваются нули, их состояние меняется, но единицами они не становятся
+        env.Step();
+        Check(env.LastCrossedZeros.Count > 0, "ЛЗС: в фазе строки должны вычеркиваться нули");
+        Check(env.LastCrossedZeros.All(x =>
+                !env.Elements[x.Row, x.Col].Bit &&
+                env.Elements[x.Row, x.Col].LowerTrigger == 1 &&
+                !env.Elements[x.Row, x.Col].Struck),
+            "ЛЗС: у вычеркнутого нуля должен меняться нижний слой, а не становиться единицей");
+
+        // полный автоматический проход
         var env2 = new LzsEnvironment(r.Matrix!);
         env2.RunAll();
         Check(env2.IsComplete, "ЛЗС: проход должен закрыть все столбцы");
-        Check(env2.Steps.Count == 5, $"ЛЗС: ожидалось 5 тактов, получено {env2.Steps.Count}");
+        Check(env2.Phase == LzsPhase.Complete, "ЛЗС: после прохода среда должна быть завершена");
+        Check(env2.Steps.Count == 5, $"ЛЗС: ожидалось 5 импликант, получено {env2.Steps.Count}");
         int lits = env2.Steps.Sum(s => r.Matrix!.Rows[s.Row].Literals);
         Check(lits == 15, $"ЛЗС: ожидалось 15 букв, получено {lits}");
         var cols = env2.Steps.Select(s => r.Matrix!.Minterms[s.Column]).ToArray();
         Check(cols.SequenceEqual(new[] { 1, 2, 3, 12, 13 }),
             "ЛЗС: последовательность столбцов должна совпадать с таблицей 2.1");
-        Console.WriteLine($"  тактов: {env2.Steps.Count}, букв: {lits}, столбцы: {string.Join(",", cols)}");
+        Console.WriteLine($"  импликант: {env2.Steps.Count}, букв: {lits}, столбцы: {string.Join(",", cols)}, микротактов: {env2.ClocksElapsed}");
         Check(env2.Steps.Count >= 3 && env2.Steps[2].ColumnOnes == 2,
-            $"ЛЗС: ColumnOnes такта 3 должен быть 2, получено {(env2.Steps.Count >= 3 ? env2.Steps[2].ColumnOnes : -1)}");
-
-        var env3 = new LzsEnvironment(r.Matrix!);
-        env3.SelectColumn(2);
-        int openRows = Enumerable.Range(0, env3.Rows).Count(x => env3.RowMask[x]);
-        Check(openRows == 2, $"ЛЗС: MY должен содержать 2 строки, получено {openRows}");
-        int firstRow = env3.Candidates[0].Row;
-        env3.SelectRow(firstRow);
-        env3.SelectRow(env3.Candidates[1].Row);
-        Check(Enumerable.Range(0, env3.Columns).All(c => !env3.Elements[firstRow, c].InSelectedRow),
-            "ЛЗС: подсветка прежней строки не сброшена");
+            $"ЛЗС: ColumnOnes шага 3 должен быть 2, получено {(env2.Steps.Count >= 3 ? env2.Steps[2].ColumnOnes : -1)}");
+        Check(env2.ClocksElapsed > env2.Steps.Count,
+            "ЛЗС: на каждую импликанту должно приходиться несколько микротактов, а не один");
+        Check(env2.Steps.All(s => env2.Elements[s.Row, s.Column].Struck),
+            "ЛЗС: выбранные единицы должны быть закрыты покрытием");
     }
 
     /// <summary>Полный перебор подмножеств строк для маленьких матриц.</summary>

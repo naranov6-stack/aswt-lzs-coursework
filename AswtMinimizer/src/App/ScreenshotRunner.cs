@@ -89,10 +89,7 @@ internal static class ScreenshotRunner
             {
                 new() { NVars = 3, Density = 0.5, Instances = 20 },
                 new() { NVars = 4, Density = 0.5, Instances = 20 },
-                new() { NVars = 5, Density = 0.5, Instances = 20 },
-                new() { NVars = 6, Density = 0.5, Instances = 20 },
-                new() { NVars = 7, Density = 0.5, Instances = 20 },
-                new() { NVars = 8, Density = 0.5, Instances = 20 }
+                new() { NVars = 5, Density = 0.5, Instances = 20 }
             };
             var benchRows = Benchmark.Run(configs, seed: 12345);
             form.BindBench(benchRows);
@@ -107,16 +104,13 @@ internal static class ScreenshotRunner
             Save(form, Path.Combine(directory, "04_help.png"));
 
             form.Navigate(0);
-            form.ApplyDemoFunction(8, new[]
+            form.ApplyDemoFunction(5, new[]
             {
-                0, 1, 2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61,
-                67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131, 137, 139,
-                149, 151, 157, 163, 167, 173, 179, 181, 191, 193, 197, 199, 211, 223, 227,
-                229, 233, 239, 241, 251
+                0, 1, 2, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 27, 31
             });
             Application.DoEvents();
             Thread.Sleep(250);
-            Save(form, Path.Combine(directory, "06_input8.png"));
+            Save(form, Path.Combine(directory, "06_input5.png"));
 
             form.Navigate(2);
             form.StepDemo(4);
@@ -215,11 +209,11 @@ internal static class ScreenshotRunner
         Directory.CreateDirectory(directory);
         var r = Core.Minimizer.Run(4, new[] { 1, 2, 3, 9, 10, 12, 13, 14 }, withExact: false);
         var env = new Core.LzsEnvironment(r.Matrix!);
-        env.SelectByRules();
-        env.Commit();
-        env.SelectByRules();
-        env.Commit();
-        env.SelectColumn(2);
+        int guard = 0;
+        while (env.SelectedColumn < 0 && !env.IsComplete && guard++ < 500)
+            env.Step();
+        if (env.Phase == Core.LzsPhase.RowSearch)
+            env.Step();
 
         var form = new Form
         {
@@ -230,13 +224,38 @@ internal static class ScreenshotRunner
             BackColor = Theme.Bg
         };
         var canvas = new Controls.LzsCanvas { Dock = DockStyle.Fill, Environment = env };
-        if (env.Steps.Count > 0)
-            canvas.Pulse(env.Steps[^1].Column, env.Steps[^1].Row, 3000);
+        canvas.PulsePhase(env.Phase != Core.LzsPhase.RowSearch, 3000);
         form.Controls.Add(canvas);
         form.Show();
         Application.DoEvents();
         Thread.Sleep(300);
         Save(form, Path.Combine(directory, "09_lzs.png"));
+        form.Close();
+    }
+
+    /// <summary>Снимок среды ЛЗС для функции от пяти переменных.</summary>
+    public static void RunLzsFive(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        var form = new MainForm
+        {
+            StartPosition = FormStartPosition.Manual,
+            Location = new Point(-6000, 100),
+            Size = new Size(1600, 1000),
+            FormBorderStyle = FormBorderStyle.None
+        };
+        form.Show();
+        form.ApplyDemoFunction(5, new[]
+        {
+            0, 1, 2, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 27, 31
+        });
+        Application.DoEvents();
+        form.Navigate(1);
+        Application.DoEvents();
+        form.ShowLzsDemoState();
+        Application.DoEvents();
+        Thread.Sleep(400);
+        Save(form, Path.Combine(directory, "10_lzs_view5.png"));
         form.Close();
     }
 
@@ -353,8 +372,11 @@ internal static class ScreenshotRunner
         form.ShowLzsDemoState();
         Application.DoEvents();
         form.ShowLzsPulseState();
+        Application.DoEvents();
+        Thread.Sleep(120);
+        form.ShowLzsPulseState();
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        while (sw.ElapsedMilliseconds < 5200)
+        while (sw.ElapsedMilliseconds < 500)
         {
             Application.DoEvents();
             Thread.Sleep(15);

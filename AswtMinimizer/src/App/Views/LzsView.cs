@@ -1,10 +1,10 @@
-﻿using System.Runtime.InteropServices;
+using System.Runtime.InteropServices;
 using Aswt.App.Controls;
 using Aswt.Core;
 
 namespace Aswt.App.Views;
 
-/// <summary>Экран «Среда ЛЗС»: аппаратная модель, ручной режим и трассировка тактов.</summary>
+/// <summary>Экран «Среда ЛЗС»: микротакты, обрамление, маски и трассировка импликант.</summary>
 public class LzsView : UserControl
 {
     [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
@@ -17,25 +17,25 @@ public class LzsView : UserControl
     private readonly Label _minInfo = new();
     private readonly Label _candidatesTitle = new();
     private readonly Label _candidates = new();
-    private readonly Label _implicant = new();
-    private readonly Label _elementInfo = new();
+    private readonly Label _register = new();
+    private readonly Label _frameInfo = new();
     private readonly FlatButton _help = new();
     private readonly Label _helpPanel = new();
     private readonly Label _traceTitle = new();
     private readonly TextBox _trace = new();
     private readonly FlatButton _step = new();
     private readonly FlatButton _auto = new();
+    private readonly FlatButton _pause = new();
     private readonly FlatButton _reset = new();
     private readonly FlatButton _back = new();
-    private readonly SegmentedControl _speed = new();
-    private int _pulseMs = 6500;
-    private int _autoMs = 4800;
-    private int _autoPulseMs = 4000;
+    private int _pulseMs = 1200;
+    private int _autoPulseMs = 450;
+    private int _autoMs = 600;
     private bool _autoRun;
+    private bool _autoPaused;
     private CancellationTokenSource? _autoCts;
 
     private LzsEnvironment? _env;
-    private int _targetSteps = 1;
     private GreedyResult? _autoGreedy;
     private CoverSolution? _exactSol;
     private string _autoFormula = "";
@@ -64,72 +64,32 @@ public class LzsView : UserControl
 
         _canvas.BackColor = Theme.BgSoft;
         _canvas.TwoLayer = _host.State.TwoLayer;
-        _canvas.ColumnClicked += col =>
-        {
-            if (_env == null) return;
-            if (!_env.SelectColumn(col))
-            {
-                _state.Text = "Этот столбец уже закрыт или в нём нет живых единиц — выберите другой";
-                return;
-            }
-            Sync();
-        };
-        _canvas.RowClicked += row =>
-        {
-            if (_env == null) return;
-            if (_env.SelectedColumn < 0)
-            {
-                _state.Text = "Сначала выберите столбец";
-                return;
-            }
-            if (!_env.SelectRow(row))
-            {
-                _state.Text = "Эта строка не покрывает выбранный столбец — выберите из кандидатов";
-                return;
-            }
-            Sync();
-        };
         Controls.Add(_canvas);
 
-        _candidatesTitle.Text = "Кандидаты";
+        _candidatesTitle.Text = "Кандидаты строк";
         _candidatesTitle.Font = Theme.Display(12.5f);
         _candidatesTitle.ForeColor = Theme.Muted;
         _candidatesTitle.AutoSize = true;
         Controls.Add(_candidatesTitle);
 
-        _candidates.Font = Theme.Mono(12f);
+        _candidates.Font = Theme.Mono(11.5f);
         _candidates.ForeColor = Theme.Text;
         _candidates.AutoSize = false;
-        _candidates.Cursor = Cursors.Hand;
-        _candidates.MouseClick += (_, e) =>
-        {
-            if (_env == null || _env.SelectedColumn < 0) return;
-            var list = _env.Candidates.ToList();
-            if (list.Count == 0) return;
-            int lineH = Math.Max(12, (int)_candidates.Font.GetHeight());
-            int idx = Math.Clamp(e.Y / lineH, 0, list.Count - 1);
-            if (!_env.SelectRow(list[idx].Row)) return;
-            Sync();
-        };
         Controls.Add(_candidates);
 
-        _implicant.Font = Theme.Ui(12f);
-        _implicant.ForeColor = Theme.Text;
-        _implicant.AutoSize = false;
-        Controls.Add(_implicant);
+        _register.Font = Theme.Ui(11.5f);
+        _register.ForeColor = Theme.Text;
+        _register.AutoSize = false;
+        Controls.Add(_register);
 
-        _elementInfo.Font = Theme.Ui(11f);
-        _elementInfo.ForeColor = Theme.Muted;
-        _elementInfo.AutoSize = false;
-        Controls.Add(_elementInfo);
+        _frameInfo.Font = Theme.Ui(10.5f);
+        _frameInfo.ForeColor = Theme.Muted;
+        _frameInfo.AutoSize = false;
+        Controls.Add(_frameInfo);
 
         _help.Text = "?"; _help.Outline = true; _help.Font = Theme.Ui(12f, FontStyle.Bold);
         _help.Click += (_, _) => { _helpPanel.Visible = !_helpPanel.Visible; };
         Controls.Add(_help);
-        _canvas.PhaseChanged += msg =>
-        {
-            _state.Text = string.IsNullOrEmpty(msg) ? IdlePhaseText() : msg;
-        };
 
         _helpPanel.Visible = false;
         _helpPanel.BackColor = Theme.Card;
@@ -138,29 +98,25 @@ public class LzsView : UserControl
         _helpPanel.BorderStyle = BorderStyle.FixedSingle;
         _helpPanel.Click += (_, _) => { _helpPanel.Visible = false; };
         _helpPanel.Cursor = Cursors.Hand;
-        _helpPanel.Text = "Как читать схему (T1 ↔ R1 — строка и её выход)\n" +
-            "• Кружки — маски MX (столбцы) и MY (строки): 1 — столбец открыт или строка участвует, 0 — закрыт/не участвует.\n" +
-            "• В методичке это обозначают α (разрешение столбца) и β (разрешение строки).\n" +
-            "• C — столбец-единичный набор (в скобках номер набора), s — вход столбца; T — строка-импликанта; R — выход.\n" +
-            "• Нижний ряд квадратов — дополнительные элементы столбцов (обрамление снизу); зелёный — столбец покрыт, серый — открыт. В упрощённой модели это индикатор, а не пересчёт приоритета.\n" +
-            "• Пара квадратов: левый — a (1 — единица матрицы), правый — триггер A/B.\n\n" +
-            "Критерий на вкладке «Исходная функция»\n" +
-            "• «По буквам» — сначала минимум букв, затем импликант.\n" +
-            "• «По числу импликант» — сначала минимум импликант, затем букв.\n\n" +
-            "Как идёт такт\n" +
-            "1. Выбирается столбец с наименьшим числом единиц.\n" +
-            "2. Среди строк с единицей в нём — строка с наибольшим покрытием.\n" +
-            "3. Её единицы вычёркиваются, триггеры меняют B→A.\n\n" +
+        _helpPanel.Text =
+            "Как читать схему\n" +
+            "• MX — маска столбцов: 1 — столбец участвует в поиске, 0 — закрыт.\n" +
+            "• MY — маска строк: 1 — строка участвует, 0 — не участвует.\n" +
+            "• В обозначениях методички это α (разрешение столбца) и β (разрешение строки).\n" +
+            "• C1… — столбцы единичных наборов; T1… — строки-импликанты; R1… — выходы строк.\n" +
+            "• Cв и Cн — синхроимпульсы верхнего и нижнего слоёв; в Cв вычёркиваются единицы, в Cн — нули.\n" +
+            "• Проводники: красный — 1, голубой — 0. Импульс Cв/Cн идёт по проводникам к вычеркиваемым элементам, затем к нижнему или правому обрамлению и по цепи приоритета; внутри фазы он продолжает движение с предыдущего элемента.\n" +
+            "• Нижний ряд — обрамление столбцов: элемент срабатывает, когда единицы столбца кончились; левый сработавший столбец фиксируется в регистре.\n" +
+            "• Правый столбец — обрамление строк: элемент срабатывает, когда нули строки кончились; верхняя сработавшая строка выбирается.\n" +
+            "• После выбора строки её единицы закрываются, MX обновляется. T0 и S0 — постоянные сигналы приоритетного опроса.\n\n" +
+            "Такт и авто\n" +
+            "• «Такт» — один микротакт: по одной единице в каждом активном столбце либо по одному нулю в каждой активной строке.\n" +
+            "• «Авто» проходит все микротакты; «Пауза» останавливает его, «Продолжить» возвращает ход. «Отменить такт» возвращает на один микротакт назад.\n" +
+            "• Ручной выбор столбца и строки убран: среда всегда работает по правилам методички.\n\n" +
             "ЛЗС и минимальное покрытие\n" +
-            "• ЛЗС выбирает потактово (быстро), минимальное покрытие не гарантировано.\n" +
+            "• ЛЗС — жадный алгоритм; минимальное покрытие он не гарантирует.\n" +
             "• Минимальное покрытие ищет точный перебор; оба результата видны сверху справа.\n\n" +
-            "Нажмите «?» ещё раз или щёлкните по этой панели, чтобы закрыть.";
-        if (_host.State.TwoLayer)
-        {
-            _helpPanel.Text = _helpPanel.Text.Replace(
-                "• Пара квадратов: левый — a (1 — единица матрицы), правый — триггер A/B.",
-                "• У элемента два слоя: верхний Cв и нижний Cн. Оба квадрата — их триггеры A/B; число a — жёлтое.");
-        }
+            "Нажмите «?» ещё раз или щёлкните по панели, чтобы закрыть.";
         if (_host.State.LzsOnly)
         {
             int ha = _helpPanel.Text.IndexOf("ЛЗС и минимальное покрытие", StringComparison.Ordinal);
@@ -170,34 +126,6 @@ public class LzsView : UserControl
         }
         Controls.Add(_helpPanel);
         _helpPanel.BringToFront();
-
-        _canvas.ElementClicked += (r, c) =>
-        {
-            if (_env == null) return;
-            _canvas.HighlightElement = (r, c);
-            var el = _env.Elements[r, c];
-            string alpha = _env.ColumnMask[c] ? "1" : "0";
-            string beta = _env.RowMask[r] ? "1" : "0";
-            string was = el.PreviousTrigger == 1 ? "B" : "A";
-            string now = el.Trigger == 1 ? "B" : "A";
-            if (_host.State.TwoLayer)
-            {
-                string upperState = el.UpperTrigger == 1 ? "B" : "A";
-                string lowerState = el.LowerTrigger == 1 ? "B" : "A";
-                _elementInfo.Text =
-                    $"Элемент T{r + 1}, C{c + 1}: a={el.Bit switch { true => 1, false => 0 }}; " +
-                    $"верхний слой Cв — {upperState}, нижний слой Cн — {lowerState}; " +
-                    $"столбец C{c + 1} — {(alpha == "1" ? "открыт" : "закрыт")}, строка T{r + 1} — {(beta == "1" ? "участвует" : "не участвует")}; " +
-                    $"выход={(el.Struck ? 0 : el.Bit ? 1 : 0)}";
-            }
-            else
-            {
-                _elementInfo.Text =
-                    $"Элемент T{r + 1}, C{c + 1}: значение {el.Bit switch { true => 1, false => 0 }}; триггер {(el.Trigger == 1 ? "B" : "A")}; " +
-                    $"столбец C{c + 1} — {(alpha == "1" ? "открыт" : "закрыт")}, строка T{r + 1} — {(beta == "1" ? "участвует" : "не участвует")}; " +
-                    $"было {was} → стало {now}; выход={(el.Struck ? 0 : el.Bit ? 1 : 0)}";
-            }
-        };
 
         _step.Text = "Такт";
         _step.Font = Theme.Ui(11f);
@@ -211,25 +139,25 @@ public class LzsView : UserControl
         _auto.Click += (_, _) => DoAuto();
         Controls.Add(_auto);
 
+        _pause.Text = "Пауза";
+        _pause.Font = Theme.Ui(11f);
+        _pause.Outline = true;
+        _pause.Enabled = false;
+        _pause.Click += (_, _) => TogglePause();
+        Controls.Add(_pause);
+
         _reset.Text = "Сброс";
         _reset.Font = Theme.Ui(11f);
         _reset.Outline = true;
-        _reset.Click += (_, _) => { StopAuto(); _canvas.StopPulse(); _env?.Reset(); _canvas.HighlightElement = null; _elementInfo.Text = ""; Sync(); };
-        Controls.Add(_reset);
-
-        _speed.Items = new[] { "Медленно", "Обычно", "Быстро" };
-        _speed.SelectedIndex = 1;
-        _speed.Visible = false;
-        _speed.SelectionChanged += (_, _) =>
+        _reset.Click += (_, _) =>
         {
-            switch (_speed.SelectedIndex)
-            {
-                case 0: _pulseMs = 4500; _autoMs = 4800; break;
-                case 2: _pulseMs = 1500; _autoMs = 1800; break;
-                default: _pulseMs = 2800; _autoMs = 3100; break;
-            }
+            StopAuto();
+            _canvas.StopPulse();
+            _env?.Reset();
+            _canvas.HighlightElement = null;
+            Sync();
         };
-        Controls.Add(_speed);
+        Controls.Add(_reset);
 
         _back.Text = "Отменить такт";
         _back.Font = Theme.Ui(11f);
@@ -244,18 +172,18 @@ public class LzsView : UserControl
         Controls.Add(_traceTitle);
 
         _trace.Multiline = true;
+        _trace.WordWrap = false;
         _trace.ReadOnly = true;
         _trace.ScrollBars = ScrollBars.Vertical;
         _trace.BorderStyle = BorderStyle.None;
         _trace.BackColor = Theme.Card;
         _trace.ForeColor = Theme.Text;
-        _trace.Font = Theme.Mono(12f);
+        _trace.Font = Theme.Mono(11f);
         _trace.HandleCreated += (_, _) => ApplyTraceTheme();
         Controls.Add(_trace);
 
         Sync();
     }
-
 
     private void ApplyTraceTheme()
     {
@@ -312,7 +240,6 @@ public class LzsView : UserControl
         }
         _canvas.Placeholder = "";
         _env = new LzsEnvironment(matrix);
-        _targetSteps = 1;
         _autoGreedy = null;
         _exactSol = null;
         _autoFormula = "";
@@ -321,106 +248,76 @@ public class LzsView : UserControl
         {
             var g = GreedyCover.Solve(matrix);
             string gdnf = string.Join(" ∨ ", g.Rows.Select(i => matrix.Rows[i].ToConjunction(matrix.NVars)));
-            var sol = ExactCover.Solve(matrix, _host.State.Mode, TimeSpan.FromSeconds(2));
+            var sol = ExactCover.Solve(matrix, state.Mode, TimeSpan.FromSeconds(2));
             _autoGreedy = g;
             _autoFormula = gdnf;
             _exactSol = sol;
             _exactFormula = sol.Rows.Count > 0
                 ? string.Join(" ∨ ", sol.Rows.Select(i => matrix.Rows[i].ToConjunction(matrix.NVars)))
                 : "";
-            if (_host.State.LzsOnly && sol.Rows.Count > 0)
+            if (state.LzsOnly && sol.Rows.Count > 0)
             {
                 _env.SetExactRows(sol.Rows);
-                _targetSteps = sol.Terms;
                 _minInfo.Text = $"ЛЗС: {sol.Terms} {Imp(sol.Terms)}, {sol.Literals} {Lit(sol.Literals)}\n{_exactFormula}";
             }
-            else if (_host.State.LzsOnly)
+            else if (state.LzsOnly)
             {
-                _targetSteps = g.Terms;
                 _minInfo.Text = "ЛЗС: —";
-            }
-            else
-            {
-                _targetSteps = g.Terms;
             }
         }
         catch
         {
-            _minInfo.Text = (_host.State.LzsOnly || _host.State.Semi) ? "ЛЗС: —" : "Минимальное покрытие: —";
+            _minInfo.Text = (state.LzsOnly || state.Semi) ? "ЛЗС: —" : "Минимальное покрытие: —";
         }
         Sync();
     }
 
-    /// <summary>Для снимка: ручной выбор C3/T5, затем завершение по правилам.</summary>
-    public void ManualDemoForShot()
-    {
-        Rebuild();
-        if (_env == null) return;
-        if (_env.SelectColumn(2) && _env.SelectRow(4)) _env.Commit();
-        while (!_env.IsComplete)
-        {
-            if (!_env.SelectByRules()) break;
-            _env.Commit();
-        }
-        Sync();
-    }
-
-    /// <summary>Демонстрационное состояние для снимка: два такта и выбранный столбец.</summary>
+    /// <summary>Для снимка: состояние после выбора столбца и первого такта строк.</summary>
     public void DemoState()
     {
         Rebuild();
         if (_env == null) return;
-        for (int i = 0; i < 2 && !_env.IsComplete; i++)
-        {
-            if (!_env.SelectByRules()) break;
-            _env.Commit();
-        }
-        if (!_env.IsComplete)
-        {
-            for (int c = 0; c < _env.Columns; c++)
-            {
-                if (_env.ColumnOnes(c) == 0) continue;
-                _env.SelectColumn(c);
-                if (_env.Candidates.Count > 0) _env.SelectRow(_env.Candidates[0].Row);
-                break;
-            }
-        }
+        int guard = 0;
+        while (_env.SelectedColumn < 0 && !_env.IsComplete && guard++ < 500)
+            _env.Step();
+        if (_env.Phase == LzsPhase.RowSearch)
+            _env.Step();
         Sync();
     }
 
-    /// <summary>Автопроверка сценариев среды (выбор, такт, авто, сброс).</summary>
+    /// <summary>Для снимка: два полных цикла выбора импликанты.</summary>
+    public void ManualDemoForShot()
+    {
+        Rebuild();
+        if (_env == null) return;
+        int guard = 0;
+        while (_env.Steps.Count < 2 && !_env.IsComplete && guard++ < 1000)
+            _env.Step();
+        Sync();
+    }
+
+    /// <summary>Автопроверка среды для служебного режима --smoke.</summary>
     public string SelfTest()
     {
         Rebuild();
         if (_env == null) return "FAIL: среда не построена";
         var log = new System.Text.StringBuilder();
 
-        int col = Enumerable.Range(0, _env.Columns).FirstOrDefault(c => _env.ColumnOnes(c) > 0, -1);
-        if (col < 0) return "FAIL: нет столбцов с единицами";
-        if (!_env.SelectColumn(col)) return "FAIL: столбец не выбрался";
-        if (_env.Candidates.Count == 0) return "FAIL: нет кандидатов";
-        log.AppendLine($"column {col}: candidates {_env.Candidates.Count}");
+        _env.Step();
+        if (_env.LastCrossedOnes.Count == 0) return "FAIL: единицы не вычеркиваются";
+        log.AppendLine($"clocks step 1: crossed ones {_env.LastCrossedOnes.Count}");
 
-        int row = _env.Candidates[0].Row;
-        if (!_env.SelectRow(row)) return "FAIL: строка не выбралась";
-        var step = _env.Commit();
-        if (step == null) return "FAIL: такт не зафиксирован";
-        if (_env.Steps.Count != 1) return "FAIL: трассировка не пополнилась";
-        if (_env.Elements[step.Row, step.Column].Trigger != 0) return "FAIL: триггер не сброшен";
-        log.AppendLine($"step 1: R{step.Row}, вычеркнуто {step.Struck}, осталось {step.Remaining}");
-
-        _env.Reset();
-        if (_env.Steps.Count != 0 || _env.UncoveredCount != _env.Columns) return "FAIL: сброс не вернул состояние";
-        log.AppendLine("reset ok");
+        int guard = 0;
+        while (_env.Phase == LzsPhase.ColumnSearch && !_env.IsComplete && guard++ < 500)
+            _env.Step();
+        _env.Step();
+        if (_env.LastCrossedZeros.Count == 0) return "FAIL: нули не вычеркиваются";
+        log.AppendLine($"row phase: crossed zeros {_env.LastCrossedZeros.Count}");
 
         _env.RunAll();
         if (!_env.IsComplete) return "FAIL: авто не закрыл покрытие";
-        log.AppendLine($"auto: {_env.Steps.Count} тактов, формула {_env.BuildFormula()}");
-
-        _env.Reset();
-        _env.SelectByRules();
-        if (_env.SelectedColumn < 0 || _env.SelectedRow < 0) return "FAIL: авто-выбор не сработал";
-        log.AppendLine("rules ok");
+        if (_env.Steps.Count == 0) return "FAIL: нет выбранных импликант";
+        log.AppendLine($"auto: clocks {_env.ClocksElapsed}, implicants {_env.Steps.Count}, formula {_env.BuildFormula()}");
         return "OK\n" + log;
     }
 
@@ -428,18 +325,16 @@ public class LzsView : UserControl
     {
         StopAuto();
         _canvas.StopPulse();
-        if (_env == null || _env.Steps.Count == 0) return;
-        var steps = _env.Steps.ToList();
+        if (_env == null || _env.ClocksElapsed == 0) return;
+
+        int target = _env.ClocksElapsed - 1;
         var fresh = new LzsEnvironment(_env.Matrix);
-        for (int i = 0; i < steps.Count - 1; i++)
-        {
-            if (!fresh.SelectColumn(steps[i].Column)) break;
-            if (!fresh.SelectRow(steps[i].Row)) break;
-            fresh.Commit();
-        }
+        if (_env.ExactRows != null) fresh.SetExactRows(_env.ExactRows);
+        int guard = 0;
+        while (fresh.ClocksElapsed < target && !fresh.IsComplete && guard++ < target + 100)
+            fresh.Step();
         _env = fresh;
         _canvas.HighlightElement = null;
-        _elementInfo.Text = "";
         Sync();
     }
 
@@ -447,18 +342,23 @@ public class LzsView : UserControl
     {
         if (_env == null) { Rebuild(); if (_env == null) return; }
         if (_env.IsComplete) return;
-        if (_env.SelectedColumn < 0)
-        {
-            if (!_env.SelectByRules()) return;
-        }
-        else if (_env.SelectedRow < 0)
-        {
-            if (_env.Candidates.Count == 0) return;
-            _env.SelectRow(_env.Candidates[0].Row);
-        }
-        var step = _env.Commit();
+        var before = _env.Phase;
+        if (!_env.Step()) return;
         Sync();
-        if (step != null) _canvas.Pulse(step.Column, step.Row, _autoRun ? _autoPulseMs : _pulseMs);
+        bool columnPhase = before is LzsPhase.ColumnSearch or LzsPhase.CycleComplete;
+        bool newCycle = before == LzsPhase.CycleComplete || _env.ClocksElapsed <= 1;
+        _canvas.PulsePhase(columnPhase, _autoRun ? _autoPulseMs : _pulseMs, newCycle);
+    }
+
+    private void TogglePause()
+    {
+        if (!_autoRun) return;
+        _autoPaused = !_autoPaused;
+        _pause.Text = _autoPaused ? "Продолжить" : "Пауза";
+        if (_autoPaused)
+            _state.Text = "Авто на паузе — нажмите «Продолжить»";
+        else
+            Sync();
     }
 
     private async void DoAuto()
@@ -470,22 +370,24 @@ public class LzsView : UserControl
         var token = _autoCts.Token;
         _auto.Enabled = false;
         _step.Enabled = false;
+        _pause.Enabled = true;
+        _pause.Text = "Пауза";
+        _back.Enabled = false;
         _autoRun = true;
-        // Адаптивная скорость: при большом числе тактов — короче, но не больше ~20 с на весь прогон.
+        _autoPaused = false;
         try
         {
-            int totalSteps = Math.Max(1, _targetSteps);
-            int remaining = Math.Max(1, totalSteps - _env.Steps.Count);
-            int per = Math.Clamp(20000 / remaining, 250, 4000);
-            _autoPulseMs = per;
-            _autoMs = per + 350;
-        }
-        catch { _autoPulseMs = 4000; _autoMs = 4800; }
-        try
-        {
+            int total = EstimateTotalClocks();
+            int remaining = Math.Max(1, total - _env.ClocksElapsed);
+            _autoMs = Math.Clamp(22000 / remaining, 200, 1000);
+            _autoPulseMs = Math.Max(100, _autoMs - 80);
             int guard = 0;
-            while (!token.IsCancellationRequested && _env != null && !_env.IsComplete && guard++ < _env.Columns + 2)
+            int limit = remaining + 8;
+            while (!token.IsCancellationRequested && _env != null && !_env.IsComplete && guard++ < limit)
             {
+                while (_autoPaused && !token.IsCancellationRequested)
+                    await Task.Delay(40, token);
+                if (token.IsCancellationRequested) break;
                 DoStep();
                 await Task.Delay(_autoMs, token);
             }
@@ -494,15 +396,36 @@ public class LzsView : UserControl
         finally
         {
             _autoRun = false;
+            _autoPaused = false;
+            _pause.Enabled = false;
+            _pause.Text = "Пауза";
             _autoCts?.Dispose();
             _autoCts = null;
             bool canStep = _env != null && !_env.IsComplete;
-            if (_env != null) { _auto.Enabled = canStep; _step.Enabled = canStep; }
+            _auto.Enabled = canStep;
+            _step.Enabled = canStep;
+            _back.Enabled = _env != null && _env.ClocksElapsed > 0;
         }
+    }
+
+    /// <summary>Полное число микротактов с начала для выбранного режима среды.</summary>
+    private int EstimateTotalClocks()
+    {
+        if (_env == null) return 0;
+        var sim = new LzsEnvironment(_env.Matrix);
+        if (_env.ExactRows != null) sim.SetExactRows(_env.ExactRows);
+        int count = 0, guard = 0;
+        while (!sim.IsComplete && guard++ < 20000)
+        {
+            if (!sim.Step()) break;
+            count++;
+        }
+        return count;
     }
 
     private void StopAuto()
     {
+        _autoPaused = false;
         try { _autoCts?.Cancel(); } catch { }
     }
 
@@ -516,34 +439,18 @@ public class LzsView : UserControl
                 ? "Задайте единичные наборы функции на вкладке «Исходная функция»"
                 : "Аппаратное поле для этой функции не отображается — см. пояснение";
             _candidates.Text = "";
-            _implicant.Text = "";
+            _register.Text = "";
+            _frameInfo.Text = "";
             _trace.Text = "";
             return;
         }
 
-        _state.Text = IdlePhaseText();
-
-        if (_env.SelectedColumn >= 0)
-        {
-            int autoRow = (!_host.State.LzsOnly && _env.Candidates.Count > 0) ? _env.Candidates[0].Row : -1;
-            var cand = _env.Candidates.Select(c =>
-                $"T{c.Row + 1} (R{c.Row + 1}) — {c.Cover} ед." + (c.Row == autoRow ? "  ← авто" : "")).ToList();
-            if (cand.Count > 3) { cand = cand.Take(3).ToList(); cand.Add("…"); }
-            _candidates.Text = string.Join("\n", cand);
-            _implicant.Text = _env.SelectedRow >= 0
-                ? $"Выбранная импликанта: T{_env.SelectedRow + 1} (R{_env.SelectedRow + 1}) — {_env.Matrix.Rows[_env.SelectedRow].ToConjunction(_env.Matrix.NVars)}"
-                : "Выбранная импликанта: —";
-        }
-        else
-        {
-            if (_env.Steps.Count > 0 && _env.IsComplete)
-                _candidates.Text = "Покрытие построено";
-            else
-                _candidates.Text = "";
-            _implicant.Text = _env.Steps.Count > 0
-                ? $"Последняя импликанта: T{_env.Steps[^1].Row + 1} (R{_env.Steps[^1].Row + 1}) — {_env.Matrix.Rows[_env.Steps[^1].Row].ToConjunction(_env.Matrix.NVars)}"
-                : "Выберите столбец на схеме или нажмите «Такт»";
-        }
+        _state.Text = BuildStateText(_env);
+        UpdateCandidatesText(_env);
+        _register.Text = _env.SelectedColumn >= 0
+            ? $"Регистр столбца: C{_env.SelectedColumn + 1} (набор {_env.Matrix.Minterms[_env.SelectedColumn]})"
+            : "Регистр столбца: —";
+        _frameInfo.Text = BuildFrameText(_env);
 
         var sb = new System.Text.StringBuilder();
         for (int i = 0; i < _env.Steps.Count; i++)
@@ -557,9 +464,82 @@ public class LzsView : UserControl
         _trace.Text = sb.ToString();
         UpdateTraceHeight();
         UpdateResultText();
-        _step.Enabled = !_env.IsComplete && !_autoRun;
-        _auto.Enabled = !_env.IsComplete && !_autoRun;
-        _back.Enabled = _env.Steps.Count > 0;
+
+        bool running = _env.IsComplete;
+        _step.Enabled = !running && !_autoRun;
+        _auto.Enabled = !running && !_autoRun;
+        _pause.Enabled = _autoRun;
+        _back.Enabled = _env.ClocksElapsed > 0 && !_autoRun;
+        _reset.Enabled = true;
+    }
+
+    private static string BuildStateText(LzsEnvironment env)
+    {
+        if (env.IsComplete) return "Готово: все столбцы покрыты";
+        if (env.Phase == LzsPhase.ColumnSearch)
+        {
+            if (env.ClocksElapsed == 0 && env.Steps.Count == 0)
+                return "Нажмите «Такт» — начнётся импульс Cв и поиск столбца с минимальным числом единиц";
+            return $"Фаза 1 · импульс Cв · поиск столбца · микротакт {env.PhaseClock}";
+        }
+        if (env.Phase == LzsPhase.RowSearch)
+        {
+            if (env.PhaseClock == 0 && env.SelectedColumn >= 0)
+                return $"Столбец C{env.SelectedColumn + 1} (набор {env.Matrix.Minterms[env.SelectedColumn]}) выбран в регистр; MY сформирована";
+            return $"Фаза 2 · импульс Cн · выбор строки · микротакт {env.PhaseClock}";
+        }
+        if (env.SelectedRow >= 0)
+            return $"Строка T{env.SelectedRow + 1} (R{env.SelectedRow + 1}) внесена; нажмите «Такт» для следующего цикла";
+        return "Готово";
+    }
+
+    private void UpdateCandidatesText(LzsEnvironment env)
+    {
+        if (env.IsComplete)
+        {
+            _candidates.Text = "Покрытие построено";
+            return;
+        }
+        if (env.SelectedColumn < 0 || env.Candidates.Count == 0)
+        {
+            _candidates.Text = "—";
+            return;
+        }
+        var lines = env.Candidates.Take(3)
+            .Select(c => $"T{c.Row + 1} (R{c.Row + 1}) — {c.Cover} ед." + (env.SelectedRow == c.Row ? "  ← выбрана" : ""))
+            .ToList();
+        if (env.Candidates.Count > 3) lines.Add("…");
+        _candidates.Text = string.Join("\n", lines);
+    }
+
+    private static string BuildFrameText(LzsEnvironment env)
+    {
+        var bottom = Enumerable.Range(0, env.Columns).Where(c => env.ColumnExtra[c]).ToList();
+        var right = Enumerable.Range(0, env.Rows).Where(r => env.RowExtra[r]).ToList();
+        string bottomText;
+        if (env.SelectedColumn >= 0 && bottom.Contains(env.SelectedColumn))
+        {
+            var alt = bottom.Where(c => c != env.SelectedColumn).Select(c => $"C{c + 1}").ToList();
+            bottomText = $"C{env.SelectedColumn + 1} выбран" +
+                         (alt.Count > 0 ? "; отсечены: " + string.Join(", ", alt) : "");
+        }
+        else
+        {
+            bottomText = bottom.Count > 0 ? string.Join(", ", bottom.Select(c => $"C{c + 1}")) : "—";
+        }
+
+        string rightText;
+        if (env.SelectedRow >= 0 && right.Contains(env.SelectedRow))
+        {
+            var alt = right.Where(r => r != env.SelectedRow).Select(r => $"T{r + 1}").ToList();
+            rightText = $"T{env.SelectedRow + 1} выбран" +
+                        (alt.Count > 0 ? "; отсечены: " + string.Join(", ", alt) : "");
+        }
+        else
+        {
+            rightText = right.Count > 0 ? string.Join(", ", right.Select(r => $"T{r + 1}")) : "—";
+        }
+        return $"Нижнее обрамление: {bottomText}\nПравое обрамление: {rightText}";
     }
 
     protected override void OnResize(EventArgs e)
@@ -572,19 +552,19 @@ public class LzsView : UserControl
         _help.SetBounds(326, 16, 30, 30);
         _helpPanel.SetBounds(24, 80, w - right - 48, h - 200);
         _state.SetBounds(24, 48, w - right - 40, 34);
-        _canvas.SetBounds(24, 86, w - right - 48, h - 108);
+        _canvas.SetBounds(26, 86, w - right - 52, h - 108);
         int x = w - right;
         int shift = _host.State.Semi ? 40 : _host.State.LzsOnly ? 150 : 0;
         _minInfo.SetBounds(x, 10, right - 20, _host.State.Semi ? 200 : _host.State.LzsOnly ? 100 : 250);
         _candidatesTitle.SetBounds(x, 262 - shift, right - 20, 22);
         _candidates.SetBounds(x, 286 - shift, right - 20, 60);
-        _implicant.SetBounds(x, 352 - shift, right - 20, 46);
-        _elementInfo.SetBounds(x, 404 - shift, right - 20, 52);
-        _step.SetBounds(x, 460 - shift, 118, 36);
-        _auto.SetBounds(x + 126, 460 - shift, 118, 36);
-        _reset.SetBounds(x + 252, 460 - shift, 118, 36);
+        _register.SetBounds(x, 352 - shift, right - 20, 40);
+        _frameInfo.SetBounds(x, 398 - shift, right - 20, 56);
+        _step.SetBounds(x, 460 - shift, 80, 36);
+        _auto.SetBounds(x + 86, 460 - shift, 96, 36);
+        _pause.SetBounds(x + 188, 460 - shift, 126, 36);
+        _reset.SetBounds(x + 320, 460 - shift, 90, 36);
         _back.SetBounds(x, 504 - shift, 190, 34);
-        _speed.SetBounds(x, 322 - shift, right - 20, 32);
         _traceTitle.SetBounds(x, 548 - shift, right - 20, 22);
         _trace.SetBounds(x, 572 - shift, right - 20, h - (594 - shift));
         UpdateTraceHeight();
@@ -595,7 +575,6 @@ public class LzsView : UserControl
 
     private static string Lit(int n) => n % 10 == 1 && n % 100 != 11 ? "буква" :
         n % 10 >= 2 && n % 10 <= 4 && !(n % 100 >= 10 && n % 100 <= 20) ? "буквы" : "букв";
-
 
     private void UpdateTraceHeight()
     {
@@ -658,20 +637,6 @@ public class LzsView : UserControl
             }
         }
         _minInfo.Text = sb.ToString();
-    }
-
-    private string IdlePhaseText()
-    {
-        if (_env == null) return "";
-        if (_env.IsComplete) return "Готово: все столбцы покрыты";
-        if (_env.SelectedColumn >= 0 && _env.SelectedRow >= 0) return "Строка выбрана — нажмите «Такт»";
-        if (_env.SelectedColumn >= 0) return "Столбец выбран — выберите строку";
-        if (_env.Steps.Count > 0)
-        {
-            var last = _env.Steps[^1];
-            return $"Такт {last.Index} завершён: набор {last.ColumnLabel} (C{last.Column + 1}) → T{last.Row + 1} (R{last.Row + 1})";
-        }
-        return "Такт: выберите столбец или нажмите «Такт»";
     }
 
     private static string ImpAcc(int n) => n % 10 == 1 && n % 100 != 11 ? "импликанту" :

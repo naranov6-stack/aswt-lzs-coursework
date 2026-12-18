@@ -1,4 +1,4 @@
-﻿using Aswt.App.Controls;
+using Aswt.App.Controls;
 using Aswt.Core;
 
 namespace Aswt.App.Views;
@@ -57,7 +57,7 @@ public class InputView : UserControl
         _varsLabel.AutoSize = true;
         _tableCard.Controls.Add(_varsLabel);
 
-        _vars.Items = new[] { "2", "3", "4", "5", "6", "7", "8" };
+        _vars.Items = new[] { "2", "3", "4", "5" };
         _vars.SelectedIndex = 2;
         _vars.SelectionChanged += (_, _) =>
         {
@@ -214,8 +214,8 @@ public class InputView : UserControl
     /// <summary>Загрузить функцию извне (демонстрация, снимки экрана).</summary>
     public void ApplyState(int n, IEnumerable<int> minterms)
     {
-        _vars.SelectedIndex = Math.Clamp(n, 2, 8) - 2;
-        _table.Variables = Math.Clamp(n, 2, 8);
+        _vars.SelectedIndex = Math.Clamp(n, 2, 5) - 2;
+        _table.Variables = Math.Clamp(n, 2, 5);
         _table.SetMinterms(minterms);
         _host.State.NVars = _table.Variables;
         SyncState();
@@ -359,7 +359,7 @@ public class InputView : UserControl
 
         _varsLabel.Location = new Point(x0, y0 + 40);
         _vars.SetBounds(x0 + 100, y0 + 34, 250, 34);
-        _vars.Items = new[] { "2", "3", "4", "5", "6", "7", "8" };
+        _vars.Items = new[] { "2", "3", "4", "5" };
         _vars.Height = 34;
 
         int buttonsY = _tableCard.Height - _tableCard.Padding.Bottom - 40;

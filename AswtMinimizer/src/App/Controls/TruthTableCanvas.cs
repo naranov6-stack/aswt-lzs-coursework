@@ -28,7 +28,7 @@ public class TruthTableCanvas : Control
         get => _n;
         set
         {
-            _n = Math.Clamp(value, 2, 8);
+            _n = Math.Clamp(value, 2, 5);
             _on.RemoveWhere(m => m >= (1 << _n));
             Invalidate();
         }

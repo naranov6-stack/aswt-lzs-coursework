@@ -2,7 +2,7 @@ using System.Text;
 
 namespace Aswt.Core;
 
-/// <summary>Состояние элемента ЛЗС: хранимый бит, триггер и признаки выбора.</summary>
+/// <summary>Состояние элемента ЛЗС: значение матрицы и триггеры двух слоёв.</summary>
 public sealed class LzsElement
 {
     public LzsElement(int row, int col, bool bit)
@@ -10,29 +10,38 @@ public sealed class LzsElement
         Row = row;
         Col = col;
         Bit = bit;
-        Trigger = bit ? 1 : 0;
     }
 
     public int Row { get; }
     public int Col { get; }
     public bool Bit { get; }
-    /// <summary>Внутреннее состояние триггера: 1 — единица ещё не вычеркнута, 0 — вычеркнута.</summary>
-    public int Trigger { get; internal set; }
-    public int PreviousTrigger { get; internal set; }
-    /// <summary>Состояние триггера верхнего слоя (Cв): 0 — A, 1 — B.</summary>
+
+    /// <summary>Верхний слой Cв: 0 — A, 1 — B (единица вычеркнута при поиске столбца).</summary>
     public int UpperTrigger { get; internal set; }
-    /// <summary>Состояние триггера нижнего слоя (Cн): 0 — A, 1 — B.</summary>
+
+    /// <summary>Нижний слой Cн: 0 — A, 1 — B (нуль вычеркнут при поиске строки).</summary>
     public int LowerTrigger { get; internal set; }
+
+    /// <summary>Элемент закрыт выбранной импликантой.</summary>
     public bool Struck { get; internal set; }
+
+    /// <summary>Был вычеркнут на последнем микротакте (для подсветки).</summary>
+    public bool JustCrossed { get; internal set; }
+
+    /// <summary>Был закрыт выбранной строкой на последнем шаге.</summary>
+    public bool JustStruck { get; internal set; }
+
     public bool InSelectedColumn { get; internal set; }
     public bool InSelectedRow { get; internal set; }
-    public bool JustStruck { get; internal set; }
+
+    /// <summary>Сигнал на вертикальном выходе элемента: 1 появляется только после вычеркивания единицы.</summary>
+    public int VerticalOutput => Bit && (UpperTrigger == 1 || Struck) ? 1 : 0;
 }
 
-/// <summary>Кандидат такта: строка и число ещё не покрытых единиц, которые она накрывает.</summary>
+/// <summary>Кандидат строки: номер строки и число покрываемых ею единиц.</summary>
 public readonly record struct LzsCandidate(int Row, int Cover);
 
-/// <summary>Один такт среды: выбранный столбец, кандидаты, выбранная строка, вычеркнутые единицы.</summary>
+/// <summary>Одна законченная импликанта (шаг алгоритма ЛЗС).</summary>
 public sealed class LzsStep
 {
     public int Index { get; init; }
@@ -46,18 +55,31 @@ public sealed class LzsStep
     public string ColumnLabel { get; init; } = "";
 }
 
+public enum LzsPhase
+{
+    /// <summary>Поиск столбца с минимальным числом единиц.</summary>
+    ColumnSearch,
+    /// <summary>Поиск строки среди строк, отмеченных маской MY.</summary>
+    RowSearch,
+    /// <summary>Импликанта внесена в решение; нужен следующий микротакт для нового цикла.</summary>
+    CycleComplete,
+    /// <summary>Все столбцы покрыты.</summary>
+    Complete
+}
+
 /// <summary>
-/// Модель операционной логико-запоминающей среды для задачи поиска минимального покрытия
-/// импликантной матрицы (занятие 2 практикума).
+/// Потакто-микротактная модель операционной логико-запоминающей среды (занятие 2).
 ///
-/// Среда хранит матрицу элементов (строка — импликанта, столбец — единичный набор) и
-/// обрамление: маску столбцов MX, маску строк MY, дополнительные элементы строк и столбцов.
-/// Такт среды: среди незамаскированных столбцов выбирается столбец с минимальным числом
-/// единиц, среди покрывающих его строк — строка с максимальным числом ещё не вычеркнутых
-/// единиц; выбранные единицы вычеркиваются, строка вносится в решение.
+/// Один вызов <see cref="Step"/> — один такт синхросигнала:
+/// * в фазе поиска столбца в каждом незамаскированном столбце вычёркивается по одной единице;
+/// * нижнее обрамление срабатывает у столбца, в котором единицы кончились первыми;
+/// * левый из таких столбцов фиксируется и по нему формируется маска MY;
+/// * в фазе поиска строки в каждой строке из MY вычёркивается по одному нулю;
+/// * правое обрамление срабатывает у строки, в которой нули кончились первыми;
+/// * верхний из таких строк фиксируется, её единицы закрывают столбцы, маска MX обновляется.
 ///
-/// Дополнительно среда поддерживает ручной режим: пользователь сам выбирает столбец и
-/// строку, а среда проверяет допустимость выбора и фиксирует такт в трассировке.
+/// Модель намеренно не подменяет процесс мгновенным выбором «лучшего» столбца или строки:
+/// без последовательности тактов и работы обрамления индикация ЛЗС не имела бы смысла.
 /// </summary>
 public sealed class LzsEnvironment
 {
@@ -66,6 +88,10 @@ public sealed class LzsEnvironment
     private readonly bool[] _columnClosed;
     private readonly bool[] _rowUsed;
     private HashSet<int>? _exactRows;
+    private readonly List<LzsStep> _steps = new();
+    private readonly List<(int Row, int Col)> _lastCrossedOnes = new();
+    private readonly List<(int Row, int Col)> _lastCrossedZeros = new();
+    private int[] _cycleColumnOnes = Array.Empty<int>();
 
     public LzsEnvironment(CoverMatrix matrix)
     {
@@ -82,6 +108,9 @@ public sealed class LzsEnvironment
         _rowUsed = new bool[rows];
         ColumnMask = new bool[cols];
         RowMask = new bool[rows];
+        ColumnExtra = new bool[cols];
+        RowExtra = new bool[rows];
+        _cycleColumnOnes = new int[cols];
         Reset();
     }
 
@@ -90,25 +119,41 @@ public sealed class LzsEnvironment
     public int Columns => _matrix.ColumnCount;
     public LzsElement[,] Elements { get; }
     public IReadOnlyList<LzsStep> Steps => _steps;
-    private readonly List<LzsStep> _steps = new();
 
-    /// <summary>Горизонтальная маска MX: true — столбец ещё не закрыт.</summary>
+    /// <summary>Горизонтальная маска MX: true — столбец ещё участвует в поиске.</summary>
     public bool[] ColumnMask { get; }
-    /// <summary>Вертикальная маска MY: true — строка может участвовать в такте.</summary>
+    /// <summary>Вертикальная маска MY: true — строка входит в выбранные строки.</summary>
     public bool[] RowMask { get; }
 
-    /// <summary>Ограничить кандидатов строками заранее найденного минимального покрытия.</summary>
+    /// <summary>Нижние дополнительные элементы: столбец сработал (единицы кончились).</summary>
+    public bool[] ColumnExtra { get; }
+    /// <summary>Правые дополнительные элементы: строка сработала (нули кончились).</summary>
+    public bool[] RowExtra { get; }
+
+    public LzsPhase Phase { get; private set; }
+    /// <summary>Номер такта внутри текущей фазы (после перехода фазы обнуляется).</summary>
+    public int PhaseClock { get; private set; }
+    /// <summary>Всего микротактов выполнено с момента сброса.</summary>
+    public int ClocksElapsed { get; private set; }
+
+    public int SelectedColumn { get; private set; } = -1;
+    public int SelectedRow { get; private set; } = -1;
+    public bool ColumnRegistered => SelectedColumn >= 0;
+    public int UncoveredCount { get; private set; }
+    public bool IsComplete => UncoveredCount == 0;
+    public IReadOnlyList<LzsCandidate> Candidates { get; private set; } = Array.Empty<LzsCandidate>();
+    public IReadOnlyList<(int Row, int Col)> LastCrossedOnes => _lastCrossedOnes;
+    public IReadOnlyList<(int Row, int Col)> LastCrossedZeros => _lastCrossedZeros;
+
+    public IReadOnlyCollection<int>? ExactRows => _exactRows;
+    public int CycleColumnOnes(int col) => col >= 0 && col < _cycleColumnOnes.Length ? _cycleColumnOnes[col] : 0;
+
+    /// <summary>Ограничить работу среды строками заранее найденного покрытия (служебный режим).</summary>
     public void SetExactRows(IEnumerable<int> rows)
     {
         _exactRows = new HashSet<int>(rows);
         Reset();
     }
-
-    public int SelectedColumn { get; private set; } = -1;
-    public int SelectedRow { get; private set; } = -1;
-    public int UncoveredCount { get; private set; }
-    public bool IsComplete => UncoveredCount == 0;
-    public IReadOnlyList<LzsCandidate> Candidates { get; private set; } = Array.Empty<LzsCandidate>();
 
     public void Reset()
     {
@@ -116,180 +161,301 @@ public sealed class LzsEnvironment
             for (int c = 0; c < Columns; c++)
             {
                 _struck[r, c] = false;
-                Elements[r, c].Struck = false;
-                Elements[r, c].Trigger = Elements[r, c].Bit ? 1 : 0;
-                Elements[r, c].PreviousTrigger = Elements[r, c].Trigger;
                 Elements[r, c].UpperTrigger = 0;
                 Elements[r, c].LowerTrigger = 0;
+                Elements[r, c].Struck = false;
+                Elements[r, c].JustCrossed = false;
+                Elements[r, c].JustStruck = false;
                 Elements[r, c].InSelectedColumn = false;
                 Elements[r, c].InSelectedRow = false;
-                Elements[r, c].JustStruck = false;
             }
-        for (int c = 0; c < Columns; c++) _columnClosed[c] = false;
-        for (int r = 0; r < Rows; r++) _rowUsed[r] = false;
-        for (int c = 0; c < Columns; c++) ColumnMask[c] = true;
-        for (int r = 0; r < Rows; r++) RowMask[r] = _exactRows == null || _exactRows.Contains(r);
+        for (int c = 0; c < Columns; c++)
+        {
+            _columnClosed[c] = false;
+            ColumnMask[c] = true;
+            ColumnExtra[c] = false;
+        }
+        for (int r = 0; r < Rows; r++)
+        {
+            _rowUsed[r] = false;
+            RowMask[r] = IsRowAvailable(r);
+            RowExtra[r] = false;
+        }
         SelectedColumn = -1;
         SelectedRow = -1;
         Candidates = Array.Empty<LzsCandidate>();
         _steps.Clear();
-        UncoveredCount = _matrix.ColumnCount;
+        _lastCrossedOnes.Clear();
+        _lastCrossedZeros.Clear();
+        UncoveredCount = Columns;
+        ClocksElapsed = 0;
+        PhaseClock = 0;
+        BeginCycle();
     }
 
-    /// <summary>Единица ещё не вычеркнута и столбец не закрыт.</summary>
-    public bool IsAlive(int row, int col) => Elements[row, col].Bit && !_struck[row, col] && !_columnClosed[col];
-
-    /// <summary>Число ещё не вычеркнутых единиц в столбце.</summary>
-    public int ColumnOnes(int col)
+    /// <summary>Начать новый цикл поиска импликанты: слои возвращаются в A, маски MY заново открыты.</summary>
+    private void BeginCycle()
     {
-        int n = 0;
-        for (int r = 0; r < Rows; r++) if (IsAlive(r, col)) n++;
-        return n;
+        foreach (var el in Elements)
+        {
+            el.UpperTrigger = 0;
+            el.LowerTrigger = 0;
+            el.JustCrossed = false;
+            el.JustStruck = false;
+            el.InSelectedColumn = false;
+            el.InSelectedRow = false;
+        }
+        SelectedColumn = -1;
+        SelectedRow = -1;
+        Candidates = Array.Empty<LzsCandidate>();
+        _lastCrossedOnes.Clear();
+        _lastCrossedZeros.Clear();
+        PhaseClock = 0;
+        for (int r = 0; r < Rows; r++)
+        {
+            RowMask[r] = IsRowAvailable(r);
+            RowExtra[r] = false;
+        }
+        for (int c = 0; c < Columns; c++) ColumnExtra[c] = false;
+        _cycleColumnOnes = new int[Columns];
+        for (int c = 0; c < Columns; c++)
+            _cycleColumnOnes[c] = ColumnMask[c] ? CountAliveOnes(c) : 0;
+        Phase = LzsPhase.ColumnSearch;
     }
 
-    /// <summary>Число ещё не вычеркнутых единиц, которые накрывает строка.</summary>
-    public int RowCover(int row)
+    /// <summary>Один такт синхросигнала: шаг текущей фазы.</summary>
+    public bool Step()
     {
-        int n = 0;
-        for (int c = 0; c < Columns; c++) if (IsAlive(row, c)) n++;
-        return n;
+        if (IsComplete) return false;
+        if (Phase == LzsPhase.CycleComplete)
+        {
+            BeginCycle();
+            return AdvanceColumnSearch();
+        }
+        if (Phase == LzsPhase.ColumnSearch) return AdvanceColumnSearch();
+        if (Phase == LzsPhase.RowSearch) return AdvanceRowSearch();
+        return false;
     }
 
-    /// <summary>Выбор столбца: допустим любой незакрытый столбец с живыми единицами.</summary>
-    public bool SelectColumn(int col)
+    /// <summary>Поиск столбца: вычеркнуть по одной единице в каждом активном столбце.</summary>
+    private bool AdvanceColumnSearch()
     {
-        if (col < 0 || col >= Columns || _columnClosed[col] || ColumnOnes(col) == 0) return false;
-        ClearSelection();
+        ClearCrossMarks();
+        for (int c = 0; c < Columns; c++)
+        {
+            if (!ColumnMask[c]) continue;
+            int r = FindTopmostUncrossedOne(c);
+            if (r >= 0)
+            {
+                Elements[r, c].UpperTrigger = 1;
+                Elements[r, c].JustCrossed = true;
+                _lastCrossedOnes.Add((r, c));
+            }
+            if (RemainingColumnOnes(c) == 0) ColumnExtra[c] = true;
+        }
+        PhaseClock++;
+        ClocksElapsed++;
+
+        int chosen = -1;
+        for (int c = 0; c < Columns; c++)
+        {
+            if (!ColumnMask[c]) continue;
+            if (RemainingColumnOnes(c) != 0) continue;
+            ColumnExtra[c] = true;
+            chosen = c; // приоритет — первый слева
+            break;
+        }
+        if (chosen >= 0)
+            RegisterColumn(chosen);
+        return true;
+    }
+
+    /// <summary>Выбор строки: вычеркнуть по одному нулю в каждой строке из MY.</summary>
+    private bool AdvanceRowSearch()
+    {
+        ClearCrossMarks();
+        for (int r = 0; r < Rows; r++)
+        {
+            if (!RowMask[r]) continue;
+            int c = FindLeftmostUncrossedZero(r);
+            if (c >= 0)
+            {
+                Elements[r, c].LowerTrigger = 1;
+                Elements[r, c].JustCrossed = true;
+                _lastCrossedZeros.Add((r, c));
+            }
+            if (RemainingRowZeros(r) == 0) RowExtra[r] = true;
+        }
+        PhaseClock++;
+        ClocksElapsed++;
+
+        int chosen = -1;
+        for (int r = 0; r < Rows; r++)
+        {
+            if (!RowMask[r]) continue;
+            if (RemainingRowZeros(r) != 0) continue;
+            RowExtra[r] = true;
+            chosen = r; // приоритет — первый сверху
+            break;
+        }
+        if (chosen >= 0)
+            CommitRow(chosen);
+        return true;
+    }
+
+    private void RegisterColumn(int col)
+    {
         SelectedColumn = col;
         for (int r = 0; r < Rows; r++)
         {
             Elements[r, col].InSelectedColumn = true;
-            // MY := X(a): в маске остаются только строки с единицей в выбранном столбце
-            RowMask[r] = (_exactRows == null || _exactRows.Contains(r)) && Elements[r, col].Bit && !_struck[r, col];
+            bool candidate = IsRowAvailable(r) && Elements[r, col].Bit;
+            RowMask[r] = candidate;
         }
-
-        for (int r = 0; r < Rows; r++)
-            if (Elements[r, col].Bit && !_struck[r, col]) Elements[r, col].UpperTrigger = 1;
 
         var list = new List<LzsCandidate>();
         for (int r = 0; r < Rows; r++)
         {
             if (!RowMask[r]) continue;
-            if (!Elements[r, col].Bit || _struck[r, col]) continue;
-            int cover = 0;
-            for (int c = 0; c < Columns; c++) if (IsAlive(r, c)) cover++;
-            list.Add(new LzsCandidate(r, cover));
+            list.Add(new LzsCandidate(r, RowCover(r)));
         }
         list.Sort((a, b) => b.Cover != a.Cover ? b.Cover.CompareTo(a.Cover) : a.Row.CompareTo(b.Row));
         Candidates = list;
-        return true;
+        Phase = LzsPhase.RowSearch;
+        PhaseClock = 0;
     }
 
-    /// <summary>Выбор строки среди кандидатов выбранного столбца.</summary>
-    public bool SelectRow(int row)
+    private void CommitRow(int row)
     {
-        if (SelectedColumn < 0) return false;
-        if (!Candidates.Any(x => x.Row == row)) return false;
-        for (int r = 0; r < Rows; r++)
-            for (int c = 0; c < Columns; c++)
-                Elements[r, c].InSelectedRow = false;
         SelectedRow = row;
         for (int c = 0; c < Columns; c++)
-        {
             Elements[row, c].InSelectedRow = true;
-            if (Elements[row, c].Bit && !_struck[row, c]) Elements[row, c].LowerTrigger = 1;
-        }
-        return true;
-    }
-
-    /// <summary>Автоматический выбор по правилам среды: самый «тесный» столбец, затем самая покрывающая строка.</summary>
-    public bool SelectByRules()
-    {
-        int best = -1;
-        int bestOnes = int.MaxValue;
-        for (int c = 0; c < Columns; c++)
-        {
-            if (_columnClosed[c]) continue;
-            int ones = ColumnOnes(c);
-            if (ones == 0 || ones >= bestOnes) continue;
-            bestOnes = ones;
-            best = c;
-        }
-        if (best < 0) return false;
-        if (!SelectColumn(best)) return false;
-        return SelectRow(Candidates[0].Row);
-    }
-
-    /// <summary>Зафиксировать такт: вычеркнуть единицы выбранной строки и записать трассировку.</summary>
-    public LzsStep? Commit()
-    {
-        if (SelectedColumn < 0 || SelectedRow < 0) return null;
-
-        foreach (var e in Elements) e.JustStruck = false;
-        int columnOnesBefore = ColumnOnes(SelectedColumn);
 
         int struck = 0;
         for (int c = 0; c < Columns; c++)
         {
-            if (!IsAlive(SelectedRow, c)) continue;
-            _struck[SelectedRow, c] = true;
+            if (!ColumnMask[c] || !Elements[row, c].Bit) continue;
+            _struck[row, c] = true;
             _columnClosed[c] = true;
             ColumnMask[c] = false;
-            Elements[SelectedRow, c].Struck = true;
-            Elements[SelectedRow, c].PreviousTrigger = Elements[SelectedRow, c].Trigger;
-            Elements[SelectedRow, c].Trigger = 0;
-            Elements[SelectedRow, c].UpperTrigger = 1;
-            Elements[SelectedRow, c].LowerTrigger = 1;
-            Elements[SelectedRow, c].JustStruck = true;
+            Elements[row, c].Struck = true;
+            Elements[row, c].UpperTrigger = 1;
+            Elements[row, c].JustStruck = true;
             struck++;
         }
-        _rowUsed[SelectedRow] = true;
-        RowMask[SelectedRow] = false;
+        _rowUsed[row] = true;
+        // Конец цикла: набор строк по выбранному столбцу больше не действует.
+        for (int r = 0; r < Rows; r++) RowMask[r] = false;
         UncoveredCount = 0;
-        for (int c = 0; c < Columns; c++) if (!_columnClosed[c]) UncoveredCount++;
+        for (int c = 0; c < Columns; c++)
+            if (ColumnMask[c]) UncoveredCount++;
 
-        var implicant = _matrix.Rows[SelectedRow];
-        var step = new LzsStep
+        var implicant = _matrix.Rows[row];
+        _steps.Add(new LzsStep
         {
             Index = _steps.Count + 1,
             Column = SelectedColumn,
-            ColumnOnes = columnOnesBefore,
+            ColumnOnes = CycleColumnOnes(SelectedColumn),
             Candidates = Candidates.ToArray(),
-            Row = SelectedRow,
+            Row = row,
             Struck = struck,
             Remaining = UncoveredCount,
             Implicant = implicant.ToConjunction(_matrix.NVars),
             ColumnLabel = _matrix.Minterms[SelectedColumn].ToString()
-        };
-        _steps.Add(step);
-        ClearSelection();
-        return step;
+        });
+
+        Phase = IsComplete ? LzsPhase.Complete : LzsPhase.CycleComplete;
     }
 
-    /// <summary>Полный проход по правилам среды до исчерпания столбцов.</summary>
+    /// <summary>Полный проход до исчерпания столбцов (для тестов и служебных снимков).</summary>
     public void RunAll()
     {
         int guard = 0;
-        while (!IsComplete && guard++ <= Columns + 1)
-        {
-            if (!SelectByRules()) break;
-            Commit();
-        }
+        int limit = Math.Max(1000, Rows * Columns * 6 + 100);
+        while (!IsComplete && guard++ < limit)
+            if (!Step()) break;
     }
 
-    private void ClearSelection()
+    private void ClearCrossMarks()
+    {
+        foreach (var el in Elements)
+        {
+            el.JustCrossed = false;
+            el.JustStruck = false;
+        }
+        _lastCrossedOnes.Clear();
+        _lastCrossedZeros.Clear();
+    }
+
+    private bool IsRowAvailable(int row) =>
+        !_rowUsed[row] && (_exactRows == null || _exactRows.Contains(row));
+
+    private int FindTopmostUncrossedOne(int col)
     {
         for (int r = 0; r < Rows; r++)
-            for (int c = 0; c < Columns; c++)
-            {
-                Elements[r, c].InSelectedColumn = false;
-                Elements[r, c].InSelectedRow = false;
-            }
-        SelectedColumn = -1;
-        SelectedRow = -1;
-        Candidates = Array.Empty<LzsCandidate>();
-        for (int r = 0; r < Rows; r++) RowMask[r] = _exactRows == null || _exactRows.Contains(r);
+            if (IsRowAvailable(r) && Elements[r, col].Bit && !_struck[r, col] &&
+                Elements[r, col].UpperTrigger == 0)
+                return r;
+        return -1;
     }
+
+    private int FindLeftmostUncrossedZero(int row)
+    {
+        for (int c = 0; c < Columns; c++)
+            if (ColumnMask[c] && !Elements[row, c].Bit && Elements[row, c].LowerTrigger == 0)
+                return c;
+        return -1;
+    }
+
+    private int CountAliveOnes(int col)
+    {
+        int n = 0;
+        for (int r = 0; r < Rows; r++)
+            if (IsRowAvailable(r) && Elements[r, col].Bit && !_struck[r, col])
+                n++;
+        return n;
+    }
+
+    /// <summary>Число живых единиц в столбце (без учёта текущих вычёркиваний в слое).</summary>
+    public int ColumnOnes(int col)
+    {
+        if (col < 0 || col >= Columns || !ColumnMask[col]) return 0;
+        return CountAliveOnes(col);
+    }
+
+    /// <summary>Сколько единиц в столбце ещё не вычеркнуто верхним слоем.</summary>
+    public int RemainingColumnOnes(int col)
+    {
+        if (col < 0 || col >= Columns || !ColumnMask[col]) return 0;
+        int n = 0;
+        for (int r = 0; r < Rows; r++)
+            if (IsRowAvailable(r) && Elements[r, col].Bit && !_struck[r, col] && Elements[r, col].UpperTrigger == 0)
+                n++;
+        return n;
+    }
+
+    /// <summary>Число живых единиц, которые покрывает строка.</summary>
+    public int RowCover(int row)
+    {
+        int n = 0;
+        for (int c = 0; c < Columns; c++)
+            if (ColumnMask[c] && Elements[row, c].Bit && !_struck[row, c]) n++;
+        return n;
+    }
+
+    /// <summary>Сколько нулей в строке ещё не вычеркнуто нижним слоем.</summary>
+    public int RemainingRowZeros(int row)
+    {
+        int n = 0;
+        for (int c = 0; c < Columns; c++)
+            if (ColumnMask[c] && !Elements[row, c].Bit && Elements[row, c].LowerTrigger == 0) n++;
+        return n;
+    }
+
+    /// <summary>Единица ещё не закрыта выбранной импликантой (для проверок).</summary>
+    public bool IsAlive(int row, int col) =>
+        row >= 0 && row < Rows && col >= 0 && col < Columns &&
+        Elements[row, col].Bit && !_struck[row, col] && !_columnClosed[col];
 
     /// <summary>Формула ДНФ по выбранным строкам.</summary>
     public string BuildFormula()

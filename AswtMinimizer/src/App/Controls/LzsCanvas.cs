@@ -1,21 +1,28 @@
-﻿using System.Drawing.Drawing2D;
+using System.Drawing.Drawing2D;
+using Aswt.Core;
 
 namespace Aswt.App.Controls;
 
 /// <summary>
-/// Схема ЛЗС в стиле демонстрационной программы практикума: элементы — пары
-/// квадратов на пересечении шин, входы столбцов C со входами s, входы строк T,
-/// выходы импликант R, нижний ряд элементов, маски MX/MY.
+/// Схема ЛЗС: матрица элементов с верхним Cв и нижним Cн слоями, маски MX/MY,
+/// нижнее и правое обрамление, выводы элементов и анимация микротакта.
 /// </summary>
 public class LzsCanvas : Control
 {
-    private static readonly string SignalStyle = System.Environment.GetEnvironmentVariable("ASWT_SIGNAL") ?? "1";
     private Aswt.Core.LzsEnvironment? _env;
     private string _tipText = "";
     private Point _tipPos;
-    private int _pulseCol = -1, _pulseRow = -1;
-    private DateTime _pulseUntil = DateTime.MinValue;
     private DateTime _pulseStart = DateTime.MinValue;
+    private DateTime _pulseUntil = DateTime.MinValue;
+    private bool _pulseColumns;
+    private (int Row, int Col)[] _pulseTargets = Array.Empty<(int, int)>();
+    private (int Row, int Col)[] _pulseStarts = Array.Empty<(int, int)>();
+    private int[] _lastColumnRow = Array.Empty<int>();
+    private int[] _lastRowCol = Array.Empty<int>();
+    private bool[] _pulseTriggeredColumns = Array.Empty<bool>();
+    private bool[] _pulseTriggeredRows = Array.Empty<bool>();
+    private int _pulseSelectedColumn = -1;
+    private int _pulseSelectedRow = -1;
     private readonly System.Windows.Forms.Timer _pulseTimer = new() { Interval = 40 };
 
     public LzsCanvas()
@@ -30,11 +37,13 @@ public class LzsCanvas : Control
             if (DateTime.UtcNow >= _pulseUntil)
             {
                 _pulseTimer.Stop();
-                if (_lastPhase.Length > 0) { _lastPhase = ""; PhaseChanged?.Invoke(""); }
+                _pulseStart = _pulseUntil = DateTime.MinValue;
+                Invalidate();
             }
         };
     }
 
+    /// <summary>Оставлено для совместимости со старыми служебными режимами.</summary>
     public bool TwoLayer { get; set; }
     public string Placeholder { get; set; } = "";
     public (int Row, int Col)? HighlightElement { get; set; }
@@ -42,71 +51,113 @@ public class LzsCanvas : Control
     public Aswt.Core.LzsEnvironment? Environment
     {
         get => _env;
-        set { _env = value; Invalidate(); }
+        set
+        {
+            if (!ReferenceEquals(_env, value))
+            {
+                _lastColumnRow = Array.Empty<int>();
+                _lastRowCol = Array.Empty<int>();
+            }
+            _env = value;
+            Invalidate();
+        }
     }
 
     public void ShowTipForShot(int row, int col)
     {
         if (_env == null) return;
         var L = BuildLayout();
-        _tipPos = new Point((int)(L.X0 + (col + 0.5f) * L.CW + L.CW * 0.25f),
-            (int)(L.Y0 + (row + 0.5f) * L.CH - L.CH * 0.25f));
+        _tipPos = new Point((int)(L.Cx(col) + L.CW * 0.25f), (int)(L.Cy(row) - L.CH * 0.25f));
         _tipText = HitTip(_tipPos);
         Invalidate();
     }
 
-    public void Pulse(int col, int row, int ms = 1400)
+    /// <summary>
+    /// Запустить импульс Cв/Cн по проводникам. Если newCycle = false, импульс
+    /// продолжает движение с предыдущего вычеркнутого элемента, а не с начала шины.
+    /// </summary>
+    public void PulsePhase(bool columns, int ms = 900, bool newCycle = false)
     {
-        _pulseCol = col;
-        _pulseRow = row;
+        if (_env == null) return;
+        if (_lastColumnRow.Length != _env.Columns)
+            _lastColumnRow = Enumerable.Repeat(-1, _env.Columns).ToArray();
+        if (_lastRowCol.Length != _env.Rows)
+            _lastRowCol = Enumerable.Repeat(-1, _env.Rows).ToArray();
+        if (newCycle)
+        {
+            Array.Fill(_lastColumnRow, -1);
+            Array.Fill(_lastRowCol, -1);
+        }
+
+        _pulseColumns = columns;
+        _pulseSelectedColumn = columns ? _env.SelectedColumn : -1;
+        _pulseSelectedRow = columns ? -1 : _env.SelectedRow;
+        _pulseTargets = columns
+            ? _env.LastCrossedOnes.Select(x => (x.Row, x.Col)).ToArray()
+            : _env.LastCrossedZeros.Select(x => (x.Row, x.Col)).ToArray();
+        if (columns)
+        {
+            var starts = new (int Row, int Col)[_pulseTargets.Length];
+            for (int i = 0; i < _pulseTargets.Length; i++)
+            {
+                int c = _pulseTargets[i].Col;
+                starts[i] = (_lastColumnRow[c], c);
+                _lastColumnRow[c] = _pulseTargets[i].Row;
+            }
+            _pulseStarts = starts;
+        }
+        else
+        {
+            var starts = new (int Row, int Col)[_pulseTargets.Length];
+            for (int i = 0; i < _pulseTargets.Length; i++)
+            {
+                int r = _pulseTargets[i].Row;
+                starts[i] = (r, _lastRowCol[r]);
+                _lastRowCol[r] = _pulseTargets[i].Col;
+            }
+            _pulseStarts = starts;
+        }
+        _pulseTriggeredColumns = _env.ColumnExtra.ToArray();
+        _pulseTriggeredRows = _env.RowExtra.ToArray();
         _pulseStart = DateTime.UtcNow;
-        _pulseUntil = DateTime.UtcNow.AddMilliseconds(ms);
+        _pulseUntil = _pulseStart.AddMilliseconds(Math.Max(80, ms));
         _pulseTimer.Start();
         Invalidate();
     }
 
+    /// <summary>Совместимость со служебными снимками: импульс фазы столбцов.</summary>
+    public void Pulse(int col, int row, int ms = 1000) => PulsePhase(true, ms);
+
     public void StopPulse()
     {
-        _pulseCol = -1; _pulseRow = -1;
-        _pulseUntil = DateTime.MinValue;
+        _pulseStart = _pulseUntil = DateTime.MinValue;
         _pulseTimer.Stop();
-        _lastPhase = "";
         Invalidate();
     }
 
-    public event Action<string>? PhaseChanged;
-    private string _lastPhase = "";
-    public event Action<int>? ColumnClicked;
-    public event Action<int>? RowClicked;
-    public event Action<int, int>? ElementClicked;
-
-    private sealed class Layout
+    private sealed class CanvasLayout
     {
-        public float X0, Y0, CW, CH;
-        public RectangleF Plot;
-        public bool ColumnAt(float x, out int col)
-        {
-            col = (int)((x - X0) / CW);
-            return col >= 0 && col < (int)(Plot.Width / CW);
-        }
-        public bool RowAt(float y, out int row)
-        {
-            row = (int)((y - Y0) / CH);
-            return row >= 0 && row < (int)(Plot.Height / CH);
-        }
+        public float X0, Y0, CW, CH, PlotW, PlotH, Xr, Yb;
+        public float Cx(int c) => X0 + (c + 0.5f) * CW;
+        public float Cy(int r) => Y0 + (r + 0.5f) * CH;
+        public RectangleF Plot => new(X0, Y0, PlotW, PlotH);
+        public RectangleF BottomSquare(int c) => new(Cx(c) - 10, Yb - 10, 20, 20);
+        public RectangleF RightSquare(int r) => new(Xr - 10, Cy(r) - 10, 20, 20);
     }
 
-    private Layout BuildLayout()
+    private CanvasLayout BuildLayout()
     {
-        float left = 250, top = 140, right = 100, bottom = 100;
-        float w = Math.Max(120, Width - left - right);
-        float h = Math.Max(80, Height - top - bottom);
+        // Слева — импликанты и MY; сверху — маски MX и подписи столбцов;
+        // справа и снизу — обрамляющая среда и её выходы.
+        const float left = 230, top = 145, right = 125, bottom = 135;
+        float w = Math.Max(160, Width - left - right);
+        float h = Math.Max(90, Height - top - bottom);
         int cols = _env?.Columns ?? 8;
         int rows = _env?.Rows ?? 8;
-        return new Layout
+        return new CanvasLayout
         {
-            X0 = left, Y0 = top, CW = w / cols, CH = h / rows,
-            Plot = new RectangleF(left, top, w, h)
+            X0 = left, Y0 = top, CW = w / cols, CH = h / rows, PlotW = w, PlotH = h,
+            Xr = left + w + 42, Yb = top + h + 44
         };
     }
 
@@ -130,70 +181,66 @@ public class LzsCanvas : Control
         var env = _env;
         if (env == null) return "";
         var L = BuildLayout();
-        float w = L.Plot.Width, h = L.Plot.Height;
         int col = (int)Math.Floor((pt.X - L.X0) / L.CW);
         int row = (int)Math.Floor((pt.Y - L.Y0) / L.CH);
-        float x = L.X0 + (col + 0.5f) * L.CW;
-        float y = L.Y0 + (row + 0.5f) * L.CH;
 
-        // нижний ряд обрамления: только квадрат
-        if (col >= 0 && col < env.Columns &&
-            new RectangleF(x - 14, L.Y0 + h + 26, 28, 28).Contains(pt))
+        if (col >= 0 && col < env.Columns && L.BottomSquare(col).Contains(pt))
         {
+            bool closed = !env.ColumnMask[col];
+            bool extra = env.ColumnExtra[col];
             return $"Дополнительный элемент столбца C{col + 1} (обрамление снизу). " +
-                   $"{(env.ColumnMask[col] ? "Серый — столбец открыт" : "Зелёный — столбец покрыт")}. " +
-                   "В упрощённой модели служит индикатором, а не пересчитывает приоритет";
+                   $"Срабатывает, когда в столбце вычеркнуты все единицы; приоритет — первый слева. " +
+                   (closed ? "Столбец уже закрыт покрытием."
+                       : extra ? "Элемент сработал." : $"Осталось единиц: {env.RemainingColumnOnes(col)}.");
         }
 
-        // выход R: квадрат и подпись R_i
-        if (row >= 0 && row < env.Rows &&
-            new RectangleF(L.X0 + w + 32, y - 14, 72, 28).Contains(pt))
+        if (row >= 0 && row < env.Rows && L.RightSquare(row).Contains(pt))
         {
-            return $"R{row + 1} — выход строки T{row + 1}; " +
-                   (env.Steps.Any(st => st.Row == row) ? "импликанта выбрана" : "импликанта ещё не выбрана");
+            bool used = env.Steps.Any(s => s.Row == row);
+            bool extra = env.RowExtra[row];
+            return $"Дополнительный элемент строки T{row + 1} (R{row + 1}, обрамление справа). " +
+                   $"Срабатывает, когда в строке вычеркнуты все нули; приоритет — первый сверху. " +
+                   (used ? "Строка уже выбрана." : extra ? "Элемент сработал." : $"Осталось нулей: {env.RemainingRowZeros(row)}.");
         }
 
-        // столбец C: подпись, кружок и s
-        if (col >= 0 && col < env.Columns &&
-            new RectangleF(x - 28, L.Y0 - 92, 56, 46).Contains(pt))
-        {
-            return $"C{col + 1} — столбец набора {env.Matrix.Minterms[col]}. Столбец {(env.ColumnMask[col] ? "открыт" : "закрыт")} " +
-                   $"({(env.ColumnMask[col] ? 1 : 0)}); s — служебный вход столбца";
-        }
-
-        // строка T: подпись и кружок
         if (row >= 0 && row < env.Rows &&
-            new RectangleF(L.X0 - 112, y - 14, 62, 28).Contains(pt))
+            new RectangleF(L.X0 - 116, L.Cy(row) - 14, 70, 28).Contains(pt))
         {
             return $"T{row + 1} (R{row + 1}) — строка-импликанта {env.Matrix.Rows[row].ToConjunction(env.Matrix.NVars)}. " +
-                   $"Строка {(env.RowMask[row] ? "участвует" : "не участвует")} ({(env.RowMask[row] ? 1 : 0)})";
+                   $"MY = {(env.RowMask[row] ? 1 : 0)}; " +
+                   $"{(env.RowMask[row] ? "строка участвует в выборе" : "строка не участвует")}.";
         }
 
-        // элемент: только пара квадратов a и b
+        if (col >= 0 && col < env.Columns &&
+            new RectangleF(L.Cx(col) - 30, L.Y0 - 100, 60, 46).Contains(pt))
+        {
+            return $"C{col + 1} — столбец единичного набора {env.Matrix.Minterms[col]}. " +
+                   $"MX = {(env.ColumnMask[col] ? 1 : 0)}; " +
+                   $"{(env.ColumnMask[col] ? "столбец открыт" : "столбец закрыт")}. " +
+                   $"Живых единиц ещё: {env.ColumnOnes(col)}.";
+        }
+
         if (L.Plot.Contains(pt) && col >= 0 && col < env.Columns && row >= 0 && row < env.Rows)
         {
-            float sw = Math.Max(10f, Math.Min(26f, L.CW / 4.2f));
-            float sh = Math.Max(9f, Math.Min(22f, L.CH / 3.0f));
-            float mx = x + L.CW * 0.25f, my = y - L.CH * 0.25f;
+            float sw = Math.Clamp(L.CW / 4.4f, 5.8f, 24f);
+            float sh = Math.Clamp(L.CH / 3.1f, 5.5f, 20f);
+            float mx = L.Cx(col) + L.CW * 0.25f, my = L.Cy(row) - L.CH * 0.25f;
             var a = new RectangleF(mx - sw * 1.05f, my - sh * 1.05f, sw, sh);
             var b = new RectangleF(mx - sw * 0.10f, my - sh * 0.10f, sw, sh);
             var hit = RectangleF.Union(a, b);
-            hit.Inflate(3, 3);
+            hit.Inflate(4, 4);
             if (hit.Contains(pt))
             {
                 var el = env.Elements[row, col];
-                if (TwoLayer)
-                {
-                    string up = el.UpperTrigger == 1 ? "B" : "A";
-                    string low = el.LowerTrigger == 1 ? "B" : "A";
-                    return $"T{row + 1}, C{col + 1}: a = {(el.Bit ? 1 : 0)}; верхний слой Cв — {up}, нижний слой Cн — {low}" +
-                           (el.Struck ? "; единица вычеркнута" : "") +
-                           $"; столбец {(env.ColumnMask[col] ? "открыт" : "закрыт")}, строка {(env.RowMask[row] ? "участвует" : "не участвует")}";
-                }
-                string trig = el.Trigger == 1 ? "B (это 1)" : "A (это 0)";
-                return $"T{row + 1}, C{col + 1}: значение {(el.Bit ? 1 : 0)}; триггер {trig}" +
-                       (el.Struck ? "; единица вычеркнута" : "") +
-                       $"; столбец {(env.ColumnMask[col] ? "открыт" : "закрыт")}, строка {(env.RowMask[row] ? "участвует" : "не участвует")}";
+                string upper = el.UpperTrigger == 1 ? "B" : "A";
+                string lower = el.LowerTrigger == 1 ? "B" : "A";
+                string crossed = el.Bit
+                    ? (el.Struck ? "; единица закрыта" : el.UpperTrigger == 1 ? "; единица вычеркнута" : "")
+                    : (el.LowerTrigger == 1 ? "; нуль вычеркнут" : "");
+                return $"T{row + 1}, C{col + 1}: a = {(el.Bit ? 1 : 0)}; " +
+                       $"верхний слой Cв — {upper}, нижний слой Cн — {lower}{crossed}. " +
+                       $"Вертикальный выход: {el.VerticalOutput}. " +
+                       $"MX = {(env.ColumnMask[col] ? 1 : 0)}, MY = {(env.RowMask[row] ? 1 : 0)}.";
             }
         }
         return "";
@@ -203,7 +250,7 @@ public class LzsCanvas : Control
     {
         if (_tipText.Length == 0) return;
         var font = Theme.Ui(9.5f);
-        var size = g.MeasureString(_tipText, font, 360);
+        var size = g.MeasureString(_tipText, font, 380);
         var r = new RectangleF(_tipPos.X + 14, _tipPos.Y + 16, size.Width + 16, size.Height + 12);
         if (r.Right > Width - 6) r.X = Width - r.Width - 6;
         if (r.Bottom > Height - 6) r.Y = _tipPos.Y - r.Height - 10;
@@ -215,29 +262,12 @@ public class LzsCanvas : Control
         g.DrawString(_tipText, font, br, new RectangleF(r.X + 8, r.Y + 6, r.Width - 16, r.Height - 12));
     }
 
-    protected override void OnMouseClick(MouseEventArgs e)
-    {
-        base.OnMouseClick(e);
-        if (_env == null) return;
-        var L = BuildLayout();
-        if (e.Y < L.Y0 + 10 && e.X >= L.X0 - 40)
-        {
-            if (L.ColumnAt(e.X, out int c)) { ColumnClicked?.Invoke(c); return; }
-        }
-        if (e.X < L.X0 + 10 && e.Y >= L.Y0 - 10)
-        {
-            if (L.RowAt(e.Y, out int r)) { RowClicked?.Invoke(r); return; }
-        }
-        if (L.Plot.Contains(e.Location) && L.ColumnAt(e.X, out int cc) && L.RowAt(e.Y, out int rr))
-            ElementClicked?.Invoke(rr, cc);
-    }
-
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-        if (SignalStyle == "5" && Theme.IsLight) g.Clear(Color.White); else g.Clear(Theme.Bg);
+        g.Clear(Theme.Bg);
 
         var env = _env;
         if (env == null)
@@ -249,7 +279,8 @@ public class LzsCanvas : Control
         }
 
         var L = BuildLayout();
-        float w = L.Plot.Width, h = L.Plot.Height;
+        bool light = Theme.IsLight;
+
         using var muted = new SolidBrush(Theme.Muted);
         using var dim = new SolidBrush(Theme.Dim);
         using var text = new SolidBrush(Theme.Text);
@@ -258,363 +289,394 @@ public class LzsCanvas : Control
         using var warn = new SolidBrush(Theme.Warn);
         using var ghost = new SolidBrush(Theme.Border);
 
-        bool light = Theme.IsLight;
-        float cx(int c) => L.X0 + (c + 0.5f) * L.CW;
-        float cy(int r) => L.Y0 + (r + 0.5f) * L.CH;
-        if (TwoLayer)
-        {
-            using var upperBrush = new SolidBrush(light ? Color.FromArgb(40, 100, 190) : Color.FromArgb(120, 180, 255));
-            using var lowerBrush = new SolidBrush(light ? Color.FromArgb(0, 130, 120) : Color.FromArgb(80, 210, 190));
-            g.DrawString("Cв — верхний слой", Theme.Ui(8f, FontStyle.Bold), upperBrush, new PointF(6, L.Y0 - 106));
-            g.DrawString("Cн — нижний слой", Theme.Ui(8f, FontStyle.Bold), lowerBrush, new PointF(6, L.Y0 - 90));
-        }
-        // MX — горизонтальная маска (столбцы, сверху), MY — вертикальная (строки, слева).
-        g.DrawString("MX", Theme.Ui(8.5f, FontStyle.Bold), muted, new PointF(L.X0, L.Y0 - 112));
-        g.DrawString("MY", Theme.Ui(8.5f, FontStyle.Bold), muted, new PointF(6, L.Y0 + 4));
         Color wireCol = light ? Color.FromArgb(90, 28, 40, 56) : Color.FromArgb(220, 195, 208, 226);
         Color activeCol = light ? Color.FromArgb(220, 195, 20, 20) : Color.FromArgb(255, 238, 80, 70);
-        Color elemOn = light ? Color.FromArgb(150, 0, 170, 170) : Color.FromArgb(150, 0, 200, 200);
-        Color bandSel = light ? Color.FromArgb(110, 255, 236, 180) : Color.FromArgb(60, 90, 70, 25);
         Color upperCol = light ? Color.FromArgb(40, 100, 190) : Color.FromArgb(120, 180, 255);
         Color lowerCol = light ? Color.FromArgb(0, 130, 120) : Color.FromArgb(80, 210, 190);
-        Color cellText = light ? Color.FromArgb(18, 22, 30) : Color.FromArgb(242, 246, 252);
-        Color signalCol = activeCol, passedCol = activeCol;
-        float signalW = 3.2f;
-        bool showHead = false, haloOn = false;
-        switch (SignalStyle)
-        {
-            case "1": signalCol = Color.FromArgb(255, 255, 130, 0); break;
-            case "2": signalCol = Color.FromArgb(255, 255, 130, 0); showHead = true; break;
-            case "3": signalW = 6f; haloOn = true; break;
-            case "4": signalCol = light ? Color.FromArgb(0, 110, 200) : Color.FromArgb(255, 255, 130, 0); break;
-            case "5": if (light) passedCol = Color.FromArgb(255, 200, 160, 160); break;
-        }
-        bool pulsingNow = DateTime.UtcNow < _pulseUntil && _pulseCol >= 0 && _pulseRow >= 0;
-        float pulseProg = 1f;
-        if (pulsingNow)
-        {
-            double total0 = Math.Max(1, (_pulseUntil - _pulseStart).TotalMilliseconds);
-            pulseProg = (float)Math.Clamp((DateTime.UtcNow - _pulseStart).TotalMilliseconds / total0, 0, 1);
-        }
+        Color bitCol = light ? Color.FromArgb(185, 125, 0) : Color.FromArgb(255, 220, 50);
+        Color elemOn = light ? Color.FromArgb(150, 0, 170, 170) : Color.FromArgb(150, 0, 200, 200);
+        Color bandSel = light ? Color.FromArgb(95, 255, 236, 180) : Color.FromArgb(45, 90, 70, 25);
+        Color sigOne = light ? Color.FromArgb(225, 65, 90) : Color.FromArgb(255, 125, 150);
+        Color sigZero = light ? Color.FromArgb(35, 130, 205) : Color.FromArgb(95, 185, 255);
+        Color clockCol = light ? Color.FromArgb(200, 165, 20) : Color.FromArgb(255, 225, 80);
+        bool showSignals = env.ClocksElapsed > 0;
+        using var sigOneBrush = new SolidBrush(sigOne);
+        using var sigZeroBrush = new SolidBrush(sigZero);
+        using var sigOneThin = new Pen(sigOne, 1.9f);
+        using var sigZeroThin = new Pen(sigZero, 1.9f);
+        using var sigOneBold = new Pen(sigOne, 2.3f);
+        using var sigZeroBold = new Pen(sigZero, 2.3f);
 
-        // ---- короткая подсказка вместо легенды
+        // ---- краткая подсказка и легенда слоёв
         g.DrawString("Наведите курсор на элемент схемы — подсказка; полная справка — «?».",
-            Theme.Ui(9.5f), (Brush)muted, 12, 8);
+            Theme.Ui(9f), (Brush)muted, 8, 8);
+        if (L.Y0 >= 135)
+        {
+            float ly = L.Y0 - 124;
+            g.DrawLine(sigOneBold, 8, ly + 7, 34, ly + 7);
+            g.DrawString("1", Theme.Ui(8f, FontStyle.Bold), sigOneBrush, 38, ly - 1);
+            g.DrawLine(sigZeroBold, 60, ly + 7, 86, ly + 7);
+            g.DrawString("0", Theme.Ui(8f, FontStyle.Bold), sigZeroBrush, 90, ly - 1);
+            g.DrawString("Cв — верхний слой (столбцы), Cн — нижний (строки)",
+                Theme.Ui(8f, FontStyle.Bold), muted, 8, ly + 17);
+        }
 
-        // ---- столбцы: входы s, кружки MX, шины
+        var cx = L.Cx;
+        var cy = L.Cy;
+
+        // ---- подсветка выбранного столбца и строки
+        using (var band = new SolidBrush(bandSel))
+        {
+            if (env.SelectedColumn >= 0)
+                g.FillRectangle(band,
+                    new RectangleF(L.X0 + env.SelectedColumn * L.CW, L.Y0 - 40, L.CW, L.PlotH + 90));
+            if (env.SelectedRow >= 0)
+                g.FillRectangle(band,
+                    new RectangleF(L.X0 - 40, L.Y0 + env.SelectedRow * L.CH, L.PlotW + 86, L.CH));
+        }
+
+        // ---- обрамление: горизонтальная и вертикальная шины приоритетного опроса
+        using (var chain = new Pen(wireCol, 1.4f))
+        {
+            g.DrawLine(chain, L.X0 - 58, L.Yb, L.Xr, L.Yb);
+            g.DrawLine(chain, L.Xr, L.Y0 - 54, L.Xr, L.Yb);
+        }
+        if (showSignals && env.Rows > 0 && env.Columns > 0)
+        {
+            // Сигналы на горизонтальной шине нижнего обрамления (от последней строки).
+            int lastRow = env.Rows - 1;
+            g.DrawLine(sigZeroBold, L.X0 - 58, L.Yb, cx(0), L.Yb);
+            for (int c = 0; c < env.Columns - 1; c++)
+                g.DrawLine(env.Elements[lastRow, c + 1].Bit ? sigOneBold : sigZeroBold, cx(c), L.Yb, cx(c + 1), L.Yb);
+            g.DrawLine(env.Elements[lastRow, env.Columns - 1].Bit ? sigOneBold : sigZeroBold,
+                cx(env.Columns - 1), L.Yb, L.Xr, L.Yb);
+
+            // Сигналы на вертикальной шине правого обрамления (от последнего столбца).
+            int lastCol = env.Columns - 1;
+            g.DrawLine(sigZeroBold, L.Xr, L.Y0 - 54, L.Xr, cy(0));
+            for (int r = 0; r < env.Rows - 1; r++)
+                g.DrawLine(env.Elements[r + 1, lastCol].Bit ? sigOneBold : sigZeroBold, L.Xr, cy(r), L.Xr, cy(r + 1));
+            g.DrawLine(env.Elements[lastRow, lastCol].Bit ? sigOneBold : sigZeroBold,
+                L.Xr, cy(lastRow), L.Xr, L.Yb);
+        }
+        g.DrawString("T0", Theme.Ui(8.5f, FontStyle.Bold), muted, new PointF(L.X0 - 80, L.Yb - 9));
+        g.DrawString("S0", Theme.Ui(8.5f, FontStyle.Bold), muted, new PointF(L.Xr - 2, L.Y0 - 78));
+
+        // ---- столбцы: входы, маски MX, подписи
         for (int c = 0; c < env.Columns; c++)
         {
             float x = cx(c);
-            bool open = env.ColumnMask[c] || (pulsingNow && env.Elements[_pulseRow, c].JustStruck);
-            using var bus = new Pen(open ? Theme.Accent : wireCol, open ? 1.9f : 1.3f);
-            g.DrawLine(bus, x, L.Y0 - 52, x, L.Y0 + h + 22);
+            bool open = env.ColumnMask[c];
+            using var bus = new Pen(wireCol, 1.3f);
+            g.DrawLine(bus, x, L.Y0 - 52, x, L.Yb - 10);
+
+            if (showSignals && env.Rows > 0)
+            {
+                for (int r = 0; r < env.Rows; r++)
+                {
+                    float y1 = r == 0 ? L.Y0 - 52 : cy(r - 1);
+                    float y2 = cy(r);
+                    g.DrawLine(env.Elements[r, c].Bit ? sigOneThin : sigZeroThin, x, y1, x, y2);
+                }
+                g.DrawLine(env.Elements[env.Rows - 1, c].Bit ? sigOneThin : sigZeroThin,
+                    x, cy(env.Rows - 1), x, L.Yb - 10);
+            }
 
             var circle = new RectangleF(x - 8, L.Y0 - 68, 16, 16);
-            if (open)
-            {
-                g.DrawEllipse(new Pen(Theme.Accent, 1.6f), circle);
-            }
-            else
-            {
-                g.FillEllipse(good, circle);
-                g.DrawEllipse(new Pen(Theme.Good, 1.6f), circle);
-            }
+            using (var circlePen = new Pen(open ? Theme.Accent : wireCol, 1.6f))
+                g.DrawEllipse(circlePen, circle);
+            if (!open) g.FillEllipse(good, circle);
             using (var bitBrush = new SolidBrush(open ? Theme.Text : (light ? Color.White : Color.FromArgb(10, 20, 16))))
-                g.DrawString(open ? "1" : "0", Theme.Ui(8.5f, FontStyle.Bold), bitBrush, circle, Center());
-            g.DrawString($"C{c + 1} · {env.Matrix.Minterms[c]}", Theme.Ui(9.5f, FontStyle.Bold), text,
-                new RectangleF(x - 26, L.Y0 - 88, 52, 16), Center());
-            g.DrawString("s", Theme.Ui(8.5f), muted, new RectangleF(x + 9, L.Y0 - 78, 14, 12), new StringFormat());
+                g.DrawString(open ? "1" : "0", Theme.Ui(8.2f, FontStyle.Bold), bitBrush, circle, Center());
+
+            float colFont = Math.Clamp(L.CW * 0.24f, 6.4f, 9.5f);
+            string label = L.CW >= 46f
+                ? $"C{c + 1} · {env.Matrix.Minterms[c]}"
+                : $"C{c + 1}";
+            g.DrawString(label, Theme.Ui(colFont, FontStyle.Bold), text,
+                new RectangleF(x - Math.Max(24, L.CW * 0.5f), L.Y0 - 88, Math.Max(48, L.CW), 16), Center());
         }
 
-        // ---- строки: входы T, кружки MY, шины, выходы R
+        // ---- строки: входы MY, подписи импликант
         for (int r = 0; r < env.Rows; r++)
         {
             float y = cy(r);
             bool open = env.RowMask[r];
-            using var bus = new Pen(open ? Theme.Accent : wireCol, open ? 1.9f : 1.3f);
-            g.DrawLine(bus, L.X0 - 56, y, L.X0 + w + 34, y);
+            using var bus = new Pen(wireCol, 1.3f);
+            g.DrawLine(bus, L.X0 - 56, y, L.Xr - 10, y);
+            if (showSignals)
+                g.DrawLine(sigZeroThin, L.X0 - 56, y, L.X0 - 32, y);
 
             var circle = new RectangleF(L.X0 - 72, y - 8, 16, 16);
-            g.DrawEllipse(new Pen(open ? Theme.Accent : wireCol, 1.6f), circle);
+            using (var circlePen = new Pen(open ? Theme.Accent : wireCol, 1.6f))
+                g.DrawEllipse(circlePen, circle);
             if (!open) g.FillEllipse(ghost, circle);
             using (var bitBrush = new SolidBrush(Theme.Text))
-                g.DrawString(open ? "1" : "0", Theme.Ui(8.5f, FontStyle.Bold), bitBrush, circle, Center());
-            float tf = Math.Clamp(L.CH * 0.18f, 8.5f, 10.5f);
+                g.DrawString(open ? "1" : "0", Theme.Ui(8.2f, FontStyle.Bold), bitBrush, circle, Center());
+
+            float tf = Math.Clamp(L.CH * 0.19f, 7.0f, 10.5f);
             g.DrawString(env.Matrix.Rows[r].ToConjunction(env.Matrix.NVars), Theme.Ui(tf), muted,
-                new RectangleF(6, y - 10, L.X0 - 116, 20),
+                new RectangleF(6, y - 10, L.X0 - 126, 20),
                 new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center });
-            g.DrawString($"T{r + 1}", Theme.Ui(10.5f, FontStyle.Bold), text,
-                new RectangleF(L.X0 - 108, y - 9, 34, 18), new StringFormat { Alignment = StringAlignment.Far });
+            float rowFont = Math.Clamp(L.CH * 0.23f, 7.5f, 10.5f);
+            g.DrawString($"T{r + 1}", Theme.Ui(rowFont, FontStyle.Bold), text,
+                new RectangleF(L.X0 - 116, y - 9, 34, 18), new StringFormat { Alignment = StringAlignment.Far });
+        }
 
-            var sq = new RectangleF(L.X0 + w + 36, y - 10, 20, 20);
-            bool used = env.Steps.Any(s => s.Row == r);
-            if (pulsingNow && env.Steps.Count > 0 && env.Steps[^1].Row == r && pulseProg < 0.99f) used = false;
-            using var p = new Pen(used ? Theme.Bad : wireCol, 1.6f);
-            g.FillRectangle(used ? new SolidBrush(Color.FromArgb(70, Theme.Violet)) : ghost, sq);
+        g.DrawString("MX", Theme.Display(9f), muted, new PointF(L.X0 - 62, L.Y0 - 74));
+        g.DrawString("MY", Theme.Display(9f), muted, new PointF(6, L.Y0 + 4));
+
+        // ---- нижнее обрамление: дополнительные элементы столбцов и их вертикальные выходы
+        for (int c = 0; c < env.Columns; c++)
+        {
+            var sq = L.BottomSquare(c);
+            bool closed = !env.ColumnMask[c];
+            bool triggered = env.ColumnExtra[c];
+            bool selected = env.SelectedColumn == c;
+            Color extraFill = closed ? Theme.Good
+                : selected ? Theme.Accent
+                : triggered ? (light ? Color.FromArgb(140, 255, 205, 115) : Color.FromArgb(120, 115, 72, 20))
+                : Theme.Border;
+            using var fill = new SolidBrush(extraFill);
+            using var p = new Pen(closed ? Theme.Good : selected ? Theme.Accent : triggered ? Theme.Warn : wireCol, 1.4f);
+            g.FillRectangle(fill, sq);
             g.DrawRectangle(p, sq.X, sq.Y, sq.Width, sq.Height);
-            using (var cr = new Pen(used ? Theme.Bad : wireCol, 1f))
-            {
-                g.DrawLine(cr, sq.X, sq.Y, sq.Right, sq.Bottom);
-                g.DrawLine(cr, sq.X, sq.Bottom, sq.Right, sq.Y);
-            }
-            g.DrawString($"R{r + 1}", Theme.Ui(10.5f, used ? FontStyle.Bold : FontStyle.Regular),
-                used ? text : dim, new RectangleF(sq.Right + 6, y - 9, 40, 18), new StringFormat());
+            using var cr = new Pen(closed || selected ? Color.White : triggered ? Theme.Warn : wireCol, 1.1f);
+            g.DrawLine(cr, sq.X, sq.Y, sq.Right, sq.Bottom);
+            g.DrawLine(cr, sq.X, sq.Bottom, sq.Right, sq.Y);
+            if (selected)
+                Theme.DrawRounded(g, new RectangleF(sq.X - 3, sq.Y - 3, sq.Width + 6, sq.Height + 6), 3, Theme.Accent, 2f);
+
+            // вертикальный выход дополнительного элемента столбца
+            float y1 = sq.Bottom, y2 = sq.Bottom + (L.Yb > 0 ? Math.Min(22, Height - sq.Bottom - 20) : 22);
+            Color outColor = closed ? wireCol : triggered ? sigOne : sigZero;
+            using (var stub = new Pen(showSignals ? outColor : (closed ? Theme.Good : triggered ? Theme.Warn : wireCol), 1.2f))
+                g.DrawLine(stub, cx(c), y1, cx(c), y2);
+            string bit = closed ? "—" : triggered ? "1" : "0";
+            Brush bitBrush = closed ? muted : (showSignals ? (triggered ? sigOneBrush : sigZeroBrush) : accent);
+            g.DrawString(bit, Theme.Ui(8f, FontStyle.Bold), bitBrush,
+                new RectangleF(cx(c) - 8, y2 - 1, 16, 14), Center());
         }
 
-        // ---- пройденные такты: шины остаются красными, как в demo2
-        int completedSteps = pulsingNow ? Math.Max(0, env.Steps.Count - 1) : env.Steps.Count;
-        for (int si = 0; si < completedSteps; si++)
+        // ---- правое обрамление: дополнительные элементы строк и их горизонтальные выходы
+        for (int r = 0; r < env.Rows; r++)
         {
-            var st = env.Steps[si];
-            using var red = new Pen(passedCol, 2.4f);
-            g.DrawLine(red, cx(st.Column), L.Y0 - 52, cx(st.Column), L.Y0 + h + 22);
-            g.DrawLine(red, L.X0 - 56, cy(st.Row), L.X0 + w + 34, cy(st.Row));
+            var sq = L.RightSquare(r);
+            bool used = env.Steps.Any(s => s.Row == r);
+            bool triggered = env.RowExtra[r];
+            bool selected = env.SelectedRow == r;
+            Color extraFill = used
+                ? Color.FromArgb(90, Theme.Violet)
+                : triggered ? (light ? Color.FromArgb(140, 255, 205, 115) : Color.FromArgb(120, 115, 72, 20))
+                : Theme.Border;
+            using var fill = new SolidBrush(extraFill);
+            using var p = new Pen(used ? Theme.Bad : triggered ? Theme.Warn : wireCol, 1.4f);
+            g.FillRectangle(fill, sq);
+            g.DrawRectangle(p, sq.X, sq.Y, sq.Width, sq.Height);
+            using var cr = new Pen(used ? Theme.Bad : triggered ? Theme.Warn : wireCol, 1.1f);
+            g.DrawLine(cr, sq.X, sq.Y, sq.Right, sq.Bottom);
+            g.DrawLine(cr, sq.X, sq.Bottom, sq.Right, sq.Y);
+            if (selected)
+                Theme.DrawRounded(g, new RectangleF(sq.X - 3, sq.Y - 3, sq.Width + 6, sq.Height + 6), 3, Theme.Accent, 2f);
+
+            // горизонтальный выход строки
+            float x1 = sq.Right, x2 = Math.Min(Width - 40, x1 + 22);
+            bool outBit = used || triggered;
+            Color outColor = outBit ? sigOne : sigZero;
+            using (var stub = new Pen(showSignals ? outColor : (used ? Theme.Bad : triggered ? Theme.Warn : wireCol), 1.2f))
+                g.DrawLine(stub, x1, cy(r), x2, cy(r));
+            Brush outBrush = showSignals ? (outBit ? sigOneBrush : sigZeroBrush) : (used ? text : triggered ? accent : muted);
+            g.DrawString(outBit ? "1" : "0", Theme.Ui(8f, FontStyle.Bold), outBrush,
+                new RectangleF(x2 + 2, cy(r) - 7, 14, 14), Center());
+            g.DrawString($"R{r + 1}", Theme.Ui(9.5f, used ? FontStyle.Bold : FontStyle.Regular),
+                used ? text : dim, new RectangleF(x2 + 16, cy(r) - 9, 34, 18), new StringFormat());
         }
 
-        // ---- подсветка выбранных строки и столбца
-        if (!pulsingNow && env.SelectedColumn >= 0)
-            g.FillRectangle(new SolidBrush(bandSel),
-                new RectangleF(L.X0 + env.SelectedColumn * L.CW, L.Y0 - 40, L.CW, h + 60));
-        if (!pulsingNow && env.SelectedRow >= 0)
-            g.FillRectangle(new SolidBrush(bandSel),
-                new RectangleF(L.X0 - 40, L.Y0 + env.SelectedRow * L.CH, w + 70, L.CH));
-
-        // ---- элементы: пара квадратов на пересечении шин
-        bool pulseActive = DateTime.UtcNow < _pulseUntil && _pulseCol >= 0 && _pulseRow >= 0;
-        float pulseP = 0;
-        int[] pendingCols = Array.Empty<int>();
-        if (pulseActive)
-        {
-            double tot = Math.Max(1, (_pulseUntil - _pulseStart).TotalMilliseconds);
-            pulseP = (float)Math.Clamp((DateTime.UtcNow - _pulseStart).TotalMilliseconds / tot, 0, 1);
-            pendingCols = Enumerable.Range(0, env.Columns)
-                .Where(c => env.Elements[_pulseRow, c].JustStruck).ToArray();
-        }
-
+        // ---- элементы матрицы
         for (int r = 0; r < env.Rows; r++)
         {
             for (int c = 0; c < env.Columns; c++)
             {
                 var el = env.Elements[r, c];
-                bool pending = false, current = false;
-                if (pulseActive && r == _pulseRow && pendingCols.Length > 0)
-                {
-                    int idx = Array.IndexOf(pendingCols, c);
-                    if (idx >= 0)
-                    {
-                        float rx0e = L.X0 - 56, rx1e = L.X0 + w + 34;
-                        float thr = 0.30f + 0.70f * ((cx(c) - rx0e) / (rx1e - rx0e));
-                        float startThr = Math.Max(0.30f, thr - 0.70f * (L.CW / (rx1e - rx0e)));
-                        pending = pulseP < thr;
-                        current = pending && pulseP >= startThr;
-                    }
-                }
-                bool visStruck = el.Struck && !pending;
                 float x = cx(c), y = cy(r);
-                float sw = Math.Max(10f, Math.Min(26f, L.CW / 4.2f));
-                float sh = Math.Max(9f, Math.Min(22f, L.CH / 3.0f));
+                float sw = Math.Clamp(L.CW / 4.4f, 5.8f, 24f);
+                float sh = Math.Clamp(L.CH / 3.1f, 5.5f, 20f);
                 float mx = x + L.CW * 0.25f, my = y - L.CH * 0.25f;
+                float letterPt = Math.Max(5.2f, Math.Min(10.5f, sw * 0.55f));
+                float tagPt = Math.Max(4.5f, Math.Min(7.5f, sw * 0.30f));
 
-                // наклонная связь: столбец сверху -> строка справа, через пару
-                using (var link = new Pen(wireCol, 1.4f))
+                // связи через элемент
+                using (var link = new Pen(wireCol, 1.2f))
                 {
                     g.DrawLine(link, x, y - L.CH * 0.5f, x + L.CW * 0.5f, y);
                 }
                 using (var node = new SolidBrush(wireCol))
                 {
-                    g.FillEllipse(node, x - 2.5f, y - L.CH * 0.5f - 2.5f, 5, 5);
-                    g.FillEllipse(node, x + L.CW * 0.5f - 2.5f, y - 2.5f, 5, 5);
+                    g.FillEllipse(node, x - 2f, y - L.CH * 0.5f - 2f, 4, 4);
+                    g.FillEllipse(node, x + L.CW * 0.5f - 2f, y - 2f, 4, 4);
                 }
 
-                // пара квадратов по диагонали (как на фото)
                 var a = new RectangleF(mx - sw * 1.05f, my - sh * 1.05f, sw, sh);
                 var b = new RectangleF(mx - sw * 0.10f, my - sh * 0.10f, sw, sh);
-                using var pen = new Pen(visStruck ? wireCol : el.Bit ? Color.FromArgb(220, 0, 120, 120) : wireCol, 1.5f);
-                using var fill = new SolidBrush(visStruck ? (light ? Color.FromArgb(232, 236, 240) : Color.FromArgb(30, 38, 50))
+                bool covered = el.Struck;
+                bool crossed = covered || (el.Bit ? el.UpperTrigger == 1 : el.LowerTrigger == 1);
+                using var fillA = new SolidBrush(covered
+                    ? (light ? Color.FromArgb(230, 234, 240) : Color.FromArgb(30, 38, 50))
                     : el.Bit ? elemOn : (light ? Color.White : Color.FromArgb(16, 24, 36)));
-                g.FillRectangle(fill, a);
-                g.FillRectangle(fill, b);
-                if (TwoLayer)
-                {
-                    using var upPen = new Pen(visStruck ? wireCol : upperCol, 2.0f);
-                    using var lowPen = new Pen(visStruck ? wireCol : lowerCol, 2.0f);
-                    g.DrawRectangle(upPen, a.X, a.Y, a.Width, a.Height);
-                    g.DrawRectangle(lowPen, b.X, b.Y, b.Width, b.Height);
-                }
-                else
-                {
-                    g.DrawRectangle(pen, a.X, a.Y, a.Width, a.Height);
-                    g.DrawRectangle(pen, b.X, b.Y, b.Width, b.Height);
-                }
+                using var fillB = new SolidBrush(covered
+                    ? (light ? Color.FromArgb(230, 234, 240) : Color.FromArgb(30, 38, 50))
+                    : el.Bit ? elemOn : (light ? Color.White : Color.FromArgb(16, 24, 36)));
+                g.FillRectangle(fillA, a);
+                g.FillRectangle(fillB, b);
+                using var upPen = new Pen(covered ? wireCol : upperCol, 1.8f);
+                using var lowPen = new Pen(covered ? wireCol : lowerCol, 1.8f);
+                g.DrawRectangle(upPen, a.X, a.Y, a.Width, a.Height);
+                g.DrawRectangle(lowPen, b.X, b.Y, b.Width, b.Height);
 
-                if (TwoLayer)
-                {
-                    float letterPt = Math.Max(7f, Math.Min(10.5f, sw * 0.55f));
-                    using var trigBrush = new SolidBrush(visStruck ? (light ? Color.FromArgb(120, 130, 145) : Color.FromArgb(110, 122, 140)) : cellText);
-                    string upperState = el.UpperTrigger == 1 ? "B" : "A";
-                    string lowerState = el.LowerTrigger == 1 ? "B" : "A";
-                    g.DrawString(upperState, Theme.Ui(letterPt, FontStyle.Bold), trigBrush,
-                        new RectangleF(a.X, a.Y - 1, a.Width, a.Height), Center());
-                    g.DrawString(lowerState, Theme.Ui(letterPt, FontStyle.Bold), trigBrush,
-                        new RectangleF(b.X, b.Y - 1, b.Width, b.Height), Center());
-                    using var upTag = new SolidBrush(visStruck ? wireCol : upperCol);
-                    using var lowTag = new SolidBrush(visStruck ? wireCol : lowerCol);
-                    float tagPt = Math.Max(6f, Math.Min(8f, sw * 0.32f));
-                    g.DrawString("в", Theme.Ui(tagPt, FontStyle.Bold), upTag, a.X + 1, a.Y - 1);
-                    g.DrawString("н", Theme.Ui(tagPt, FontStyle.Bold), lowTag, b.X + 1, b.Y - 1);
-                    var bitRect = new RectangleF(mx + sw * 0.35f, my - sh * 1.45f, sw, sh);
-                    using var bitBrush = new SolidBrush(visStruck ? (light ? Color.FromArgb(150, 150, 150) : Color.FromArgb(145, 150, 160)) : (light ? Color.FromArgb(210, 155, 0) : Color.FromArgb(255, 220, 50)));
-                    g.DrawString(el.Bit ? "1" : "0", Theme.Ui(letterPt + 0.5f, FontStyle.Bold), bitBrush, bitRect, Center());
-                    if (visStruck)
-                    {
-                        using var strike = new Pen(light ? Color.FromArgb(150, 120, 105, 90) : Color.FromArgb(200, 150, 160, 175), 1.6f);
-                        g.DrawLine(strike, bitRect.Left, bitRect.Top, bitRect.Right, bitRect.Bottom);
-                        g.DrawLine(strike, bitRect.Right, bitRect.Top, bitRect.Left, bitRect.Bottom);
-                    }
-                }
-                else if (true)
-                {
-                    float letterPt = Math.Max(7f, Math.Min(10.5f, sw * 0.55f));
-                    using var trigBrush = new SolidBrush(visStruck ? (light ? Color.FromArgb(120, 130, 145) : Color.FromArgb(110, 122, 140)) : cellText);
-                    g.DrawString(el.Bit ? "1" : "0", Theme.Ui(letterPt, FontStyle.Bold), trigBrush,
-                        new RectangleF(a.X, a.Y - 1, a.Width, a.Height), Center());
-                    g.DrawString((pending ? el.PreviousTrigger : el.Trigger) == 1 ? "B" : "A", Theme.Ui(letterPt, FontStyle.Bold), trigBrush,
-                        new RectangleF(b.X, b.Y - 1, b.Width, b.Height), Center());
-                }
+                using var stateBrush = new SolidBrush(covered
+                    ? (light ? Color.FromArgb(120, 130, 145) : Color.FromArgb(110, 122, 140))
+                    : (light ? Color.FromArgb(18, 22, 30) : Color.FromArgb(242, 246, 252)));
+                g.DrawString(el.UpperTrigger == 1 ? "B" : "A", Theme.Ui(letterPt, FontStyle.Bold), stateBrush,
+                    new RectangleF(a.X, a.Y - 1, a.Width, a.Height), Center());
+                g.DrawString(el.LowerTrigger == 1 ? "B" : "A", Theme.Ui(letterPt, FontStyle.Bold), stateBrush,
+                    new RectangleF(b.X, b.Y - 1, b.Width, b.Height), Center());
+                using var upTag = new SolidBrush(covered ? wireCol : upperCol);
+                using var lowTag = new SolidBrush(covered ? wireCol : lowerCol);
+                g.DrawString("в", Theme.Ui(tagPt, FontStyle.Bold), upTag, a.X + 1, a.Y - 1);
+                g.DrawString("н", Theme.Ui(tagPt, FontStyle.Bold), lowTag, b.X + 1, b.Y - 1);
 
-                if (visStruck && !TwoLayer)
+                var bitRect = new RectangleF(mx + sw * 0.35f, my - sh * 1.45f, sw, sh);
+                using var bitBrush = new SolidBrush(crossed
+                    ? (light ? Color.FromArgb(140, 140, 140) : Color.FromArgb(135, 142, 155))
+                    : bitCol);
+                g.DrawString(el.Bit ? "1" : "0", Theme.Ui(letterPt + 0.4f, FontStyle.Bold), bitBrush, bitRect, Center());
+                if (crossed)
                 {
-                    using var strike = new Pen(light ? Color.FromArgb(150, 120, 105, 90) : Color.FromArgb(200, 150, 160, 175), 1.8f);
-                    g.DrawLine(strike, a.Left, a.Top, a.Right, a.Bottom);
-                    g.DrawLine(strike, a.Right, a.Top, a.Left, a.Bottom);
+                    using var strike = new Pen(light ? Color.FromArgb(150, 120, 105, 90) : Color.FromArgb(200, 150, 160, 175), 1.4f);
+                    g.DrawLine(strike, bitRect.Left, bitRect.Top, bitRect.Right, bitRect.Bottom);
+                    g.DrawLine(strike, bitRect.Right, bitRect.Top, bitRect.Left, bitRect.Bottom);
                 }
-                if (el.JustStruck && !pending)
-                    Theme.DrawRounded(g, new RectangleF(a.X - 3, a.Y - 3, b.Right - a.X + 6, b.Bottom - a.Y + 6),
-                        3, Theme.Warn, 2f);
-                if (current)
-                    Theme.DrawRounded(g, new RectangleF(a.X - 3, a.Y - 3, b.Right - a.X + 6, b.Bottom - a.Y + 6),
-                        3, activeCol, 2.4f);
+                if (el.JustCrossed || el.JustStruck)
+                    Theme.DrawRounded(g, new RectangleF(a.X - 2.5f, a.Y - 2.5f, b.Right - a.X + 5, b.Bottom - a.Y + 5),
+                        3, Theme.Warn, 2.1f);
                 if (HighlightElement is { } he && he.Row == r && he.Col == c)
-                    Theme.DrawRounded(g, new RectangleF(a.X - 5, a.Y - 5, b.Right - a.X + 10, b.Bottom - a.Y + 10),
-                        4, activeCol, 2.2f);
+                    Theme.DrawRounded(g, new RectangleF(a.X - 4.5f, a.Y - 4.5f, b.Right - a.X + 9, b.Bottom - a.Y + 9),
+                        4, activeCol, 2f);
             }
         }
 
-        // ---- нижний ряд обрамления: дополнительные элементы столбцов
-        for (int c = 0; c < env.Columns; c++)
-        {
-            float x = cx(c);
-            var sq = new RectangleF(x - 10, L.Y0 + h + 30, 20, 20);
-            bool closed = !env.ColumnMask[c] && !(pulsingNow && env.Elements[_pulseRow, c].JustStruck);
-            if (closed)
-            {
-                g.FillRectangle(good, sq);
-                using var wp = new Pen(Color.White, 2.2f);
-                g.DrawRectangle(wp, sq.X, sq.Y, sq.Width, sq.Height);
-                g.DrawLine(wp, sq.X, sq.Y, sq.Right, sq.Bottom);
-                g.DrawLine(wp, sq.X, sq.Bottom, sq.Right, sq.Y);
-            }
-            else
-            {
-                using var p = new Pen(wireCol, 1.3f);
-                g.FillRectangle(ghost, sq);
-                g.DrawRectangle(p, sq.X, sq.Y, sq.Width, sq.Height);
-                g.DrawLine(p, sq.X, sq.Y, sq.Right, sq.Bottom);
-                g.DrawLine(p, sq.X, sq.Bottom, sq.Right, sq.Y);
-            }
-        }
-
-        // ---- анимация такта (синхро → столбец → строка → триггеры → выход)
-        if (DateTime.UtcNow < _pulseUntil && _pulseCol >= 0 && _pulseRow >= 0)
+        // ---- импульс Cв/Cн идёт по проводникам к вычеркиваемым элементам,
+        //      затем к нижнему/правому обрамлению и по цепи приоритета.
+        if (DateTime.UtcNow < _pulseUntil && _pulseStart != DateTime.MinValue)
         {
             double total = Math.Max(1, (_pulseUntil - _pulseStart).TotalMilliseconds);
             float p = (float)Math.Clamp((DateTime.UtcNow - _pulseStart).TotalMilliseconds / total, 0, 1);
-            float gx = cx(_pulseCol), gy = cy(_pulseRow);
-            using var glow = new Pen(signalCol, signalW);
-            if (p >= 0.05f) g.DrawLine(glow, gx, L.Y0 - 52, gx, L.Y0 - 52 + (L.Y0 + h + 22 - (L.Y0 - 52)) * Math.Clamp((p - 0.05f) / 0.25f, 0, 1));
-            if (haloOn)
+            Color pulseColor = _pulseColumns ? sigOne : sigZero;
+            Color haloColor = Color.FromArgb(70, clockCol);
+            const float cellPart = 0.55f, framePart = 0.80f;
+            float qCell = Math.Clamp(p / cellPart, 0, 1);
+            float qFrame = Math.Clamp((p - cellPart) / (framePart - cellPart), 0, 1);
+            float qChain = Math.Clamp((p - framePart) / (1 - framePart), 0, 1);
+
+            int TargetRow(int col)
             {
-                using var halo = new Pen(Color.FromArgb(70, signalCol), signalW + 6f);
-                g.DrawLine(halo, gx, L.Y0 - 52, gx, L.Y0 + h + 22);
-                g.DrawLine(halo, L.X0 - 56, gy, L.X0 + w + 34, gy);
-            }
-            if (p >= 0.30f)
-            {
-                using var rowPen = new Pen(signalCol, signalW);
-                float rx0 = L.X0 - 56, rx1 = L.X0 + w + 34;
-                g.DrawLine(rowPen, rx0, gy, rx0 + (rx1 - rx0) * Math.Clamp((p - 0.30f) / 0.70f, 0, 1), gy);
+                for (int i = 0; i < _pulseTargets.Length; i++)
+                    if (_pulseTargets[i].Col == col) return _pulseTargets[i].Row;
+                return -1;
             }
 
-            // голова сигнала с цифрой 1
-            float sigX, sigY; bool hasHead = false;
-            if (p >= 0.05f && p < 0.30f)
+            int TargetCol(int row)
             {
-                float uc = Math.Clamp((p - 0.05f) / 0.25f, 0, 1);
-                sigX = gx; sigY = L.Y0 - 52 + (L.Y0 + h + 22 - (L.Y0 - 52)) * uc; hasHead = true;
-            }
-            else if (p >= 0.30f)
-            {
-                float rx0s = L.X0 - 56, rx1s = L.X0 + w + 34;
-                float ur = Math.Clamp((p - 0.30f) / 0.70f, 0, 1);
-                sigX = rx0s + (rx1s - rx0s) * ur; sigY = gy; hasHead = true;
-            }
-            else { sigX = 0; sigY = 0; }
-            if (hasHead)
-            {
-                using var hf = new SolidBrush(signalCol);
-                g.FillEllipse(hf, sigX - 7, sigY - 7, 14, 14);
+                for (int i = 0; i < _pulseTargets.Length; i++)
+                    if (_pulseTargets[i].Row == row) return _pulseTargets[i].Col;
+                return -1;
             }
 
-            if (showHead)
+            if (_pulseColumns)
             {
-                using var headFill = new SolidBrush(Color.White);
-                using var headPen = new Pen(signalCol, 2.5f);
-                float rx0h = L.X0 - 56, rx1h = L.X0 + w + 34;
-                if (p >= 0.05f && p < 0.30f)
+                if (p <= cellPart + 0.02f)
                 {
-                    float uc = Math.Clamp((p - 0.05f) / 0.25f, 0, 1);
-                    float hy = L.Y0 - 52 + (L.Y0 + h + 22 - (L.Y0 - 52)) * uc;
-                    g.FillEllipse(headFill, gx - 6, hy - 6, 12, 12);
-                    g.DrawEllipse(headPen, gx - 6, hy - 6, 12, 12);
+                    for (int i = 0; i < _pulseTargets.Length; i++)
+                    {
+                        var (r, c) = _pulseTargets[i];
+                        int sr = i < _pulseStarts.Length ? _pulseStarts[i].Row : -1;
+                        float y0 = sr >= 0 && sr < r ? cy(sr) : L.Y0 - 52;
+                        DrawPacket(g, cx(c), y0, cx(c), cy(r), qCell,
+                            Math.Max(14, L.CH * 0.7f), pulseColor, haloColor);
+                    }
                 }
-                else if (p >= 0.30f)
+                if (p > cellPart)
                 {
-                    float ur = Math.Clamp((p - 0.30f) / 0.70f, 0, 1);
-                    float hx = rx0h + (rx1h - rx0h) * ur;
-                    g.FillEllipse(headFill, hx - 6, gy - 6, 12, 12);
-                    g.DrawEllipse(headPen, hx - 6, gy - 6, 12, 12);
+                    int n = Math.Min(env.Columns, _pulseTriggeredColumns.Length);
+                    for (int c = 0; c < n; c++)
+                    {
+                        if (!_pulseTriggeredColumns[c]) continue;
+                        int r = TargetRow(c);
+                        if (r < 0) continue;
+                        DrawPacket(g, cx(c), cy(r), cx(c), L.Yb - 10, qFrame,
+                            Math.Max(14, L.CH * 0.7f), pulseColor, haloColor);
+                    }
+                }
+                if (p > framePart && _pulseSelectedColumn >= 0)
+                {
+                    DrawPacket(g, L.X0 - 58, L.Yb, cx(_pulseSelectedColumn), L.Yb, qChain,
+                        Math.Max(18, L.CW * 0.7f), pulseColor, haloColor);
                 }
             }
-
-            var stp = env.Steps.Count > 0 ? env.Steps[^1] : null;
-            int curCol = stp?.Column ?? Math.Max(0, env.SelectedColumn);
-            int curRow = stp?.Row ?? Math.Max(0, env.SelectedRow);
-            int nStrike = stp?.Struck ?? 0;
-            int doneMicro = 0;
-            if (stp != null)
+            else
             {
-                float rx0d = L.X0 - 56, rx1d = L.X0 + w + 34;
-                for (int cc = 0; cc < env.Columns; cc++)
+                if (p <= cellPart + 0.02f)
                 {
-                    if (!env.Elements[stp.Row, cc].JustStruck) continue;
-                    float th = 0.30f + 0.70f * ((cx(cc) - rx0d) / (rx1d - rx0d));
-                    if (p >= th) doneMicro++;
+                    for (int i = 0; i < _pulseTargets.Length; i++)
+                    {
+                        var (r, c) = _pulseTargets[i];
+                        int sc = i < _pulseStarts.Length ? _pulseStarts[i].Col : -1;
+                        float x0 = sc >= 0 && sc < c ? cx(sc) : L.X0 - 56;
+                        DrawPacket(g, x0, cy(r), cx(c), cy(r), qCell,
+                            Math.Max(18, L.CW * 0.7f), pulseColor, haloColor);
+                    }
+                }
+                if (p > cellPart)
+                {
+                    int n = Math.Min(env.Rows, _pulseTriggeredRows.Length);
+                    for (int r = 0; r < n; r++)
+                    {
+                        if (!_pulseTriggeredRows[r]) continue;
+                        int c = TargetCol(r);
+                        if (c < 0) continue;
+                        DrawPacket(g, cx(c), cy(r), L.Xr - 10, cy(r), qFrame,
+                            Math.Max(18, L.CW * 0.7f), pulseColor, haloColor);
+                    }
+                }
+                if (p > framePart && _pulseSelectedRow >= 0)
+                {
+                    DrawPacket(g, L.Xr, L.Y0 - 54, L.Xr, cy(_pulseSelectedRow), qChain,
+                        Math.Max(14, L.CH * 0.7f), pulseColor, haloColor);
                 }
             }
-            int tact = stp?.Index ?? 0;
-            string phase = p < 0.30f ? $"Такт {tact}, фаза 1/3 — выбор столбца: набор {stp?.ColumnLabel} (C{curCol + 1}), единиц {stp?.ColumnOnes ?? 0}"
-                 : p < 0.55f ? $"Такт {tact}, фаза 2/3 — выбор строки: T{curRow + 1} (R{curRow + 1}) покрывает {nStrike} ед."
-                : $"Такт {tact}, фаза 3/3 — вычёркивание: T{curRow + 1}, единица {Math.Min(nStrike, doneMicro + 1)} из {nStrike}";
-            if (phase != _lastPhase) { _lastPhase = phase; PhaseChanged?.Invoke(phase); }
         }
-        else if (env.Steps.Count > 0)
-        {
-            var last = env.Steps[^1];
-            using var lastPen = new Pen(Color.FromArgb(110, Theme.Accent), 1.4f);
-            g.DrawLine(lastPen, cx(last.Column), L.Y0 - 52, cx(last.Column), L.Y0 + h + 22);
-            g.DrawLine(lastPen, L.X0 - 56, cy(last.Row), L.X0 + w + 34, cy(last.Row));
-        }
+
         DrawTip(g);
+    }
+
+    private static void DrawPacket(Graphics g, float sx, float sy, float ex, float ey,
+        float progress, float length, Color color, Color haloColor)
+    {
+        float p = Math.Clamp(progress, 0, 1);
+        if (p <= 0.005f) return;
+        float dx = ex - sx, dy = ey - sy;
+        float total = MathF.Sqrt(dx * dx + dy * dy);
+        if (total < 1f) return;
+        float head = total * p;
+        float tail = Math.Max(0, head - length);
+        float x1 = sx + dx * tail / total, y1 = sy + dy * tail / total;
+        float x2 = sx + dx * head / total, y2 = sy + dy * head / total;
+        using var halo = new Pen(haloColor, 8f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        using var core = new Pen(color, 2.9f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        g.DrawLine(halo, x1, y1, x2, y2);
+        g.DrawLine(core, x1, y1, x2, y2);
+        using var headBrush = new SolidBrush(color);
+        g.FillEllipse(headBrush, x2 - 4, y2 - 4, 8, 8);
     }
 
     private static StringFormat Center() => new()

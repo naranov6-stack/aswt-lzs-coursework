@@ -83,6 +83,11 @@ internal static class Program
                 ScreenshotRunner.RunLzsView(args[1]);
                 return;
             }
+            if (args.Length >= 2 && args[0] == "--shot-lzs5")
+            {
+                ScreenshotRunner.RunLzsFive(args[1]);
+                return;
+            }
             if (args.Length >= 2 && args[0] == "--shot-exactview")
             {
                 ScreenshotRunner.RunExactView(args[1]);
