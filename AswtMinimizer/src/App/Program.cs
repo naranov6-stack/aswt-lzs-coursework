@@ -113,6 +113,11 @@ internal static class Program
                 ScreenshotRunner.RunLzsPulse(args[1]);
                 return;
             }
+            if (args.Length >= 2 && args[0] == "--shot-lzs-focus")
+            {
+                ScreenshotRunner.RunLzsFocus(args[1]);
+                return;
+            }
             if (args.Length >= 2 && args[0] == "--shot-theme")
             {
                 ScreenshotRunner.RunThemeCheck(args[1]);

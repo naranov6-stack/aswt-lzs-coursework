@@ -34,12 +34,10 @@ public class LzsCanvas : Control
         _pulseTimer.Tick += (_, _) =>
         {
             Invalidate();
+            // Не сбрасываем импульс: последний кадр остаётся на месте до следующего
+            // микротакта, затем новый импульс продолжает путь с предыдущей точки.
             if (DateTime.UtcNow >= _pulseUntil)
-            {
                 _pulseTimer.Stop();
-                _pulseStart = _pulseUntil = DateTime.MinValue;
-                Invalidate();
-            }
         };
     }
 
@@ -567,7 +565,7 @@ public class LzsCanvas : Control
 
         // ---- импульс Cв/Cн идёт по проводникам к вычеркиваемым элементам,
         //      затем к нижнему/правому обрамлению и по цепи приоритета.
-        if (DateTime.UtcNow < _pulseUntil && _pulseStart != DateTime.MinValue)
+        if (_pulseStart != DateTime.MinValue)
         {
             double total = Math.Max(1, (_pulseUntil - _pulseStart).TotalMilliseconds);
             float p = (float)Math.Clamp((DateTime.UtcNow - _pulseStart).TotalMilliseconds / total, 0, 1);

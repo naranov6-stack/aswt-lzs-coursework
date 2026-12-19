@@ -226,6 +226,7 @@ public class MainForm : Form, IAppHost
     internal void ShowExactFinal() => _exactView.ShowFinalForShot();
 
     internal void ShowLzsManual() => _lzsView.ManualDemoForShot();
+    internal void HideLzsPanelForShot() => _lzsView.SetPanelVisibleForShot(false);
 
     internal void ShowBenchProgressDemo() => _benchView.ShowProgressDemo(209, 240, "n = 8: задача 9 из 40");
 

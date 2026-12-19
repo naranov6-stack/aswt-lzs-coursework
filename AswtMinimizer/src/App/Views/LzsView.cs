@@ -20,6 +20,8 @@ public class LzsView : UserControl
     private readonly Label _register = new();
     private readonly Label _frameInfo = new();
     private readonly FlatButton _help = new();
+    private readonly FlatButton _focus = new();
+    private bool _panelVisible = true;
     private readonly Label _helpPanel = new();
     private readonly Label _traceTitle = new();
     private readonly TextBox _trace = new();
@@ -91,6 +93,12 @@ public class LzsView : UserControl
         _help.Click += (_, _) => { _helpPanel.Visible = !_helpPanel.Visible; };
         Controls.Add(_help);
 
+        _focus.Text = "Скрыть панель";
+        _focus.Font = Theme.Ui(10.5f);
+        _focus.Outline = true;
+        _focus.Click += (_, _) => TogglePanel();
+        Controls.Add(_focus);
+
         _helpPanel.Visible = false;
         _helpPanel.BackColor = Theme.Card;
         _helpPanel.ForeColor = Theme.Text;
@@ -112,7 +120,8 @@ public class LzsView : UserControl
             "Такт и авто\n" +
             "• «Такт» — один микротакт: по одной единице в каждом активном столбце либо по одному нулю в каждой активной строке.\n" +
             "• «Авто» проходит все микротакты; «Пауза» останавливает его, «Продолжить» возвращает ход. «Отменить такт» возвращает на один микротакт назад.\n" +
-            "• Ручной выбор столбца и строки убран: среда всегда работает по правилам методички.\n\n" +
+            "• Ручной выбор столбца и строки убран: среда всегда работает по правилам методички.\n" +
+            "• Кнопка «Скрыть панель» разворачивает схему почти на всё окно; «Показать панель» возвращает правую панель.\n\n" +
             "ЛЗС и минимальное покрытие\n" +
             "• ЛЗС — жадный алгоритм; минимальное покрытие он не гарантирует.\n" +
             "• Минимальное покрытие ищет точный перебор; оба результата видны сверху справа.\n\n" +
@@ -542,17 +551,34 @@ public class LzsView : UserControl
         return $"Нижнее обрамление: {bottomText}\nПравое обрамление: {rightText}";
     }
 
+    internal void SetPanelVisibleForShot(bool visible)
+    {
+        if (_panelVisible != visible) TogglePanel();
+    }
+
+    private void TogglePanel()
+    {
+        _panelVisible = !_panelVisible;
+        _focus.Text = _panelVisible ? "Скрыть панель" : "Показать панель";
+        foreach (Control c in new Control[] { _minInfo, _candidatesTitle, _candidates,
+                     _register, _frameInfo, _step, _auto, _pause, _reset, _back,
+                     _traceTitle, _trace })
+            c.Visible = _panelVisible;
+        OnResize(EventArgs.Empty);
+    }
+
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);
         int w = Width, h = Height;
         if (w < 400 || h < 300) return;
-        int right = 440;
+        int right = _panelVisible ? 440 : 0;
         _title.SetBounds(24, 18, 300, 28);
         _help.SetBounds(326, 16, 30, 30);
         _helpPanel.SetBounds(24, 80, w - right - 48, h - 200);
         _state.SetBounds(24, 48, w - right - 40, 34);
         _canvas.SetBounds(26, 86, w - right - 52, h - 108);
+        _focus.SetBounds(Math.Max(360, w - right - 170), 16, 150, 30);
         int x = w - right;
         int shift = _host.State.Semi ? 40 : _host.State.LzsOnly ? 150 : 0;
         _minInfo.SetBounds(x, 10, right - 20, _host.State.Semi ? 200 : _host.State.LzsOnly ? 100 : 250);

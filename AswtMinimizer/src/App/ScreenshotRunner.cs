@@ -282,6 +282,29 @@ internal static class ScreenshotRunner
         form.Close();
     }
 
+    public static void RunLzsFocus(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        var form = new MainForm
+        {
+            StartPosition = FormStartPosition.Manual,
+            Location = new Point(-6000, 100),
+            Size = new Size(1600, 1000),
+            FormBorderStyle = FormBorderStyle.None
+        };
+        form.Show();
+        form.ApplyDemoFunction(4, new[] { 1, 2, 3, 9, 10, 12, 13, 14 });
+        Application.DoEvents();
+        form.Navigate(1);
+        Application.DoEvents();
+        form.HideLzsPanelForShot();
+        form.ShowLzsDemoState();
+        Application.DoEvents();
+        Thread.Sleep(400);
+        Save(form, Path.Combine(directory, "focus_view.png"));
+        form.Close();
+    }
+
     public static void RunExactView(string directory)
     {
         Directory.CreateDirectory(directory);
