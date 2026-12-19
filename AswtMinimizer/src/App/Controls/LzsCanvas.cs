@@ -592,7 +592,6 @@ public class LzsCanvas : Control
 
             if (_pulseColumns)
             {
-                if (p <= cellPart + 0.02f)
                 {
                     for (int i = 0; i < _pulseTargets.Length; i++)
                     {
@@ -623,7 +622,6 @@ public class LzsCanvas : Control
             }
             else
             {
-                if (p <= cellPart + 0.02f)
                 {
                     for (int i = 0; i < _pulseTargets.Length; i++)
                     {
