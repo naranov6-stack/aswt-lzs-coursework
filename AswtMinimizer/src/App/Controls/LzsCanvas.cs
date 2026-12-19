@@ -659,7 +659,12 @@ public class LzsCanvas : Control
         float progress, float length, Color color, Color haloColor)
     {
         float p = Math.Clamp(progress, 0, 1);
-        if (p <= 0.005f) return;
+        if (p <= 0.005f)
+        {
+            using var startBrush = new SolidBrush(color);
+            g.FillEllipse(startBrush, sx - 4, sy - 4, 8, 8);
+            return;
+        }
         float dx = ex - sx, dy = ey - sy;
         float total = MathF.Sqrt(dx * dx + dy * dy);
         if (total < 1f) return;
